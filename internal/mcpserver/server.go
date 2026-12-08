@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wardedhq/warded/internal/untrusted"
+	"github.com/wardedhq/gateway/internal/untrusted"
 )
 
 // instructions is sent to the client at initialization. It is trusted text

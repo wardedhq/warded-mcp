@@ -10,7 +10,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/wardedhq/warded/internal/store"
+	"github.com/wardedhq/gateway/internal/store"
 )
 
 // Kinds of audit entries.

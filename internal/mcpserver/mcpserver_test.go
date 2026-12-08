@@ -16,12 +16,12 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/rs/zerolog"
-	"github.com/wardedhq/warded/internal/audit"
-	"github.com/wardedhq/warded/internal/confirm"
-	"github.com/wardedhq/warded/internal/policy"
-	"github.com/wardedhq/warded/internal/store"
-	"github.com/wardedhq/warded/internal/untrusted"
-	"github.com/wardedhq/warded/internal/wa"
+	"github.com/wardedhq/gateway/internal/audit"
+	"github.com/wardedhq/gateway/internal/confirm"
+	"github.com/wardedhq/gateway/internal/policy"
+	"github.com/wardedhq/gateway/internal/store"
+	"github.com/wardedhq/gateway/internal/untrusted"
+	"github.com/wardedhq/gateway/internal/wa"
 )
 
 // Obviously fake identifiers.

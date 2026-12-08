@@ -18,7 +18,7 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/wardedhq/warded/internal/store"
+	"github.com/wardedhq/gateway/internal/store"
 )
 
 func TestExtractContent(t *testing.T) {

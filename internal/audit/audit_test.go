@@ -13,7 +13,7 @@ import (
 
 	_ "github.com/ncruces/go-sqlite3/driver"
 
-	"github.com/wardedhq/warded/internal/store"
+	"github.com/wardedhq/gateway/internal/store"
 )
 
 // testStore opens a plain (unencrypted) SQLite database wrapped in a

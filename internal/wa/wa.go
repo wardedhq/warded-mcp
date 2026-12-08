@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	"github.com/wardedhq/warded/internal/confirm"
-	"github.com/wardedhq/warded/internal/store"
+	"github.com/wardedhq/gateway/internal/confirm"
+	"github.com/wardedhq/gateway/internal/store"
 )
 
 // ErrNotPaired means no WhatsApp device session exists; run `warded setup`.

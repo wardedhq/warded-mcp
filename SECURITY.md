@@ -4,14 +4,14 @@
 
 Please report vulnerabilities **privately** through GitHub Security Advisories:
 
-**https://github.com/wardedhq/warded/security/advisories/new**
+**https://github.com/wardedhq/gateway/security/advisories/new**
 
 Do not open a public issue, pull request or discussion for a security problem.
 
 Please include:
 
 - the affected version or commit (`warded version` if available),
-- for the gateway: your OS and MCP client,
+- your OS and MCP client,
 - a description of the issue and its impact,
 - steps to reproduce or a proof of concept.
 
@@ -35,18 +35,11 @@ security fixes.
 
 ## Scope
 
-In scope for the Warded protocol (`spec/`, `protocol/`, `interop/`,
-`testvectors/`):
+Vulnerabilities in the Warded protocol, its specification or its verifiers
+are reported to [wardedhq/warded](https://github.com/wardedhq/warded/security/advisories/new).
 
-- any input for which a conforming verifier returns `VALID` when the
-  specification requires `INVALID` or `INDETERMINATE` (forged or misbound
-  consent; from M2, authority that was not granted or a missed
-  revocation);
-- any input on which the Go and TypeScript verifiers disagree;
-- a crash, hang or unbounded resource use of a verifier on any input.
-
-In scope for the WhatsApp gateway: anything that breaks a guarantee described
-in [docs/gateway.md](docs/gateway.md) or [THREAT_MODEL.md](THREAT_MODEL.md),
+In scope here: anything that breaks a guarantee described
+in [README.md](README.md) or [THREAT_MODEL.md](THREAT_MODEL.md),
 for example:
 
 - a message sent without explicit human confirmation, or with text or a

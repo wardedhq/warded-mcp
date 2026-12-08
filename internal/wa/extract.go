@@ -9,7 +9,7 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 
-	"github.com/wardedhq/warded/internal/store"
+	"github.com/wardedhq/gateway/internal/store"
 )
 
 // This file holds the pure extraction logic used by ingestion. Nothing here

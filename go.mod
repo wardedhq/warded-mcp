@@ -1,4 +1,4 @@
-module github.com/wardedhq/warded
+module github.com/wardedhq/gateway
 
 go 1.26.0
 

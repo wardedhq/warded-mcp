@@ -1,5 +1,4 @@
-# golangci-lint v2 configuration for the gateway module (root go.mod).
-# The protocol/ module has its own CI job (go vet, tests, fuzz smoke).
+# golangci-lint v2 configuration for the gateway module.
 version: "2"
 
 linters:

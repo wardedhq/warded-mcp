@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wardedhq/warded/internal/paths"
+	"github.com/wardedhq/gateway/internal/paths"
 )
 
 func fixedMaster(b byte) []byte { return bytes.Repeat([]byte{b}, KeySize) }

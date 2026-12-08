@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wardedhq/warded/internal/policy"
-	"github.com/wardedhq/warded/internal/store"
-	"github.com/wardedhq/warded/internal/untrusted"
+	"github.com/wardedhq/gateway/internal/policy"
+	"github.com/wardedhq/gateway/internal/store"
+	"github.com/wardedhq/gateway/internal/untrusted"
 )
 
 // Limits for read tools.

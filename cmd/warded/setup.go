@@ -12,13 +12,13 @@ import (
 
 	"github.com/mdp/qrterminal/v3"
 
-	"github.com/wardedhq/warded/internal/audit"
-	"github.com/wardedhq/warded/internal/keystore"
-	"github.com/wardedhq/warded/internal/lock"
-	"github.com/wardedhq/warded/internal/logx"
-	"github.com/wardedhq/warded/internal/paths"
-	"github.com/wardedhq/warded/internal/policy"
-	"github.com/wardedhq/warded/internal/wa"
+	"github.com/wardedhq/gateway/internal/audit"
+	"github.com/wardedhq/gateway/internal/keystore"
+	"github.com/wardedhq/gateway/internal/lock"
+	"github.com/wardedhq/gateway/internal/logx"
+	"github.com/wardedhq/gateway/internal/paths"
+	"github.com/wardedhq/gateway/internal/policy"
+	"github.com/wardedhq/gateway/internal/wa"
 )
 
 const setupWarning = `

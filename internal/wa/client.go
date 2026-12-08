@@ -17,8 +17,8 @@ import (
 	waLog "go.mau.fi/whatsmeow/util/log"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/wardedhq/warded/internal/confirm"
-	"github.com/wardedhq/warded/internal/store"
+	"github.com/wardedhq/gateway/internal/confirm"
+	"github.com/wardedhq/gateway/internal/store"
 )
 
 // Privacy notes on what this client sends to WhatsApp:

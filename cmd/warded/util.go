@@ -14,13 +14,13 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/wardedhq/warded/internal/audit"
-	"github.com/wardedhq/warded/internal/confirm"
-	"github.com/wardedhq/warded/internal/keystore"
-	"github.com/wardedhq/warded/internal/logx"
-	"github.com/wardedhq/warded/internal/paths"
-	"github.com/wardedhq/warded/internal/policy"
-	"github.com/wardedhq/warded/internal/store"
+	"github.com/wardedhq/gateway/internal/audit"
+	"github.com/wardedhq/gateway/internal/confirm"
+	"github.com/wardedhq/gateway/internal/keystore"
+	"github.com/wardedhq/gateway/internal/logx"
+	"github.com/wardedhq/gateway/internal/paths"
+	"github.com/wardedhq/gateway/internal/policy"
+	"github.com/wardedhq/gateway/internal/store"
 )
 
 // cli carries the process's I/O so commands can be tested.

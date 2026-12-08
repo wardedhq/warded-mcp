@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wardedhq/warded/internal/policy"
+	"github.com/wardedhq/gateway/internal/policy"
 )
 
 var (

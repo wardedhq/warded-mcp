@@ -6,7 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/wardedhq/warded/internal/audit"
+	"github.com/wardedhq/gateway/internal/audit"
 )
 
 // Regression: a stored policy rolled back to an older (wider) version, or

@@ -13,12 +13,12 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/wardedhq/warded/internal/keystore"
-	"github.com/wardedhq/warded/internal/lock"
-	"github.com/wardedhq/warded/internal/paths"
-	"github.com/wardedhq/warded/internal/policy"
-	"github.com/wardedhq/warded/internal/store"
-	"github.com/wardedhq/warded/internal/wa"
+	"github.com/wardedhq/gateway/internal/keystore"
+	"github.com/wardedhq/gateway/internal/lock"
+	"github.com/wardedhq/gateway/internal/paths"
+	"github.com/wardedhq/gateway/internal/policy"
+	"github.com/wardedhq/gateway/internal/store"
+	"github.com/wardedhq/gateway/internal/wa"
 )
 
 // Regression: setup reused a master-key item that existed before any

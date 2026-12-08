@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wardedhq/warded/internal/policy"
+	"github.com/wardedhq/gateway/internal/policy"
 )
 
 func testCLI(stdin string, tty bool) (*cli, *bytes.Buffer, *bytes.Buffer) {

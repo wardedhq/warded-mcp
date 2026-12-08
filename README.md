@@ -16,15 +16,14 @@ needed, and no provider owns the protocol.
 > (`warded/0.4`, which supersedes `warded/0.3`, `warded/0.2` and
 > `warded/0.1`; an older bundle is reported as `E_UNSUPPORTED_SPEC`, see
 > [RFC-0004 §14](spec/RFC-0004-agreements.md)). Milestones M1 (signed
-> multi-party agreements) and M2 (delegated consent and verifiable
-> revocation) are specified and implemented by two independent verifiers;
-> the M2 design ([ADR-0005](spec/adr/ADR-0005-delegation-and-revocation.md))
-> is *Accepted*. Milestone M3 (autonomous negotiation,
-> [RFC-0005](spec/RFC-0005-negotiation.md)) is specified and its design
-> ([ADR-0007](spec/adr/ADR-0007-negotiation-event-graph.md)) is
-> *Accepted*; the Go reference verifier and the clean-room TypeScript
-> verifier implement it under `warded/0.4` and agree on its test vectors.
-> Nothing here is ready for production
+> multi-party agreements), M2 (delegated consent and verifiable
+> revocation) and M3 (autonomous negotiation,
+> [RFC-0005](spec/RFC-0005-negotiation.md)) are specified and implemented
+> by two independent verifiers that agree on every shared test vector; the
+> M2 and M3 designs ([ADR-0005](spec/adr/ADR-0005-delegation-and-revocation.md),
+> [ADR-0007](spec/adr/ADR-0007-negotiation-event-graph.md)) are
+> *Accepted*. Milestone M4 (dependencies, conflicts and amendments) is in
+> design. Nothing here is ready for production
 > signatures yet; see [Roadmap](#roadmap) and
 > [Open decisions](#open-decisions).
 
@@ -105,7 +104,7 @@ full in [docs/PROJECT_HANDOFF.md](docs/PROJECT_HANDOFF.md) §3:
 - Constitutional integrity
 - Negotiated cooperation
 
-## What works today (M1 and M2)
+## What works today (M1 to M3)
 
 - **Strict canonical JSON** ([RFC-0006](spec/RFC-0006-canonical-json-and-signatures.md)).
   RFC 8785 (JCS) with a strict input profile: UTF-8 only, duplicate keys
@@ -130,14 +129,30 @@ full in [docs/PROJECT_HANDOFF.md](docs/PROJECT_HANDOFF.md) §3:
     listing it as active within `max_age` of the verification time;
   - the chain check (VerifyChain) is a named procedure, reusable by any
     system that needs to check consent authority.
+- **Autonomous negotiation** ([RFC-0005](spec/RFC-0005-negotiation.md)):
+  - a negotiation is an append-only graph of signed events (`join`,
+    `propose`, `invite`, `reject`, `withdraw`), and its state is a pure
+    function of the events held, whatever their order;
+  - admission is open but consent-based: a newcomer needs an invitation
+    from a member and its own signed `join`;
+  - only the participants' own consents (RFC-0004, possibly delegated)
+    create an agreement; each outcome is an independent agreement that
+    stays verifiable without the negotiation, and existing agreements
+    are never modified;
+  - an authentic event that breaks a negotiation rule is recorded as
+    inert, so no member can poison the shared record;
+  - each proposed agreement is reported per candidate (ACCEPTED,
+    UNATTRIBUTED, WITHDRAWN, REJECTED, PENDING): a VALID negotiation does
+    not mean an accepted agreement, a complete record or the absence of
+    conflicts.
 - **Two independent verifiers.**
   - Go: [`protocol/`](protocol/), standard library only.
   - TypeScript: [`interop/ts-verifier/`](interop/ts-verifier/), written from
     the specification alone, without reading the Go code.
-- **Shared test vectors** ([`testvectors/`](testvectors/)): positive,
-  negative and adversarial cases for canonicalization, agreements,
-  delegation and revocation, and negotiation. The two implementations agree on all of
-  them, and CI checks this on every protocol change.
+- **Shared test vectors** ([`testvectors/`](testvectors/)): 560
+  positive, negative and adversarial cases (117 canonicalization, 305
+  agreement, delegation and revocation, 138 negotiation). The two
+  implementations agree on all of them, and CI checks this on every protocol change.
 
 ### Try it
 
@@ -184,8 +199,9 @@ The order is deliberate: verify locally first, network last.
 | **M1** | Canonical JSON, signature profile, identities, signed multi-party agreements, two independent verifiers, shared vectors | Done |
 | **M2** | Delegated authority: an agent consents for someone only through a verifiable, attenuating delegation chain; verifiable revocation with explicit freshness ([RFC-0003](spec/RFC-0003-delegation-and-revocation.md)) | Done: specified and implemented in both verifiers; design ([ADR-0005](spec/adr/ADR-0005-delegation-and-revocation.md)) Accepted |
 | M2b | Identity key rotation and recovery | Needs a decision |
-| **M3** | Negotiation as an append-only signed event graph with deterministic state; open but consent-based admission; independent new agreements ([RFC-0005](spec/RFC-0005-negotiation.md)) | In progress: specified (`warded/0.4`), design ([ADR-0007](spec/adr/ADR-0007-negotiation-event-graph.md)) Accepted; Go reference verifier, TypeScript verifier and `negotiation/` vectors done |
-| **M4** | Explicit dependencies and conflicts; resolution only with the consent of affected actors | Planned |
+| **M3** | Negotiation as an append-only signed event graph with deterministic state; open but consent-based admission; independent new agreements ([RFC-0005](spec/RFC-0005-negotiation.md)) | Done: specified (`warded/0.4`) and implemented in both verifiers; design ([ADR-0007](spec/adr/ADR-0007-negotiation-event-graph.md)) Accepted |
+| **M4** | Explicit dependencies and conflicts; resolution only with the consent of affected actors; amendments (agreement versions 2 and later) | In progress: design |
+| M3.1 | Agents in negotiations: a negotiation-scoped delegation caveat, so an agent can sign negotiation events for its principal | Planned |
 | **M5** | The WhatsApp gateway as reference resource server: it checks resource capabilities (an existing system, UCAN as reference candidate, [ADR-0006](spec/adr/ADR-0006-warded-ucan-boundary.md)) and their revocation before acting, on top of its local policy and human confirmation | Planned |
 | Later | Evidence and lifecycle events, HTTP and MCP adapters, full SDKs, then an optional shared registry | Not started |
 
@@ -257,7 +273,7 @@ rather than silently. Among the open ones (full list in
   *Accepted*).
 - **Agents in negotiations**: in M3 agents act only through delegated
   consent; signing negotiation events for a principal needs a
-  negotiation-scoped delegation caveat, the first M3.1 / M4 item
+  negotiation-scoped delegation caveat (M3.1)
   ([ADR-0007](spec/adr/ADR-0007-negotiation-event-graph.md), decision D5).
 - **Resource capabilities for M5**: UCAN or Biscuit, decided by the M5 ADR
   (the boundary itself is settled:
@@ -268,9 +284,11 @@ rather than silently. Among the open ones (full list in
   signatures are judged after a compromise.
 - **Repository layout**: whether the gateway moves under `gateway/`
   ([ADR-0002](spec/adr/ADR-0002-repository-layout.md)).
-- **Later:** amendments, closure and finality of negotiations, dependency
-  invalidation, conflict detection boundaries (M4), evidence privacy, and
-  the legal interpretation of agreement types. Partial agreements and
+- **M4, in design:** amendment consent rules, dependency invalidation
+  semantics and conflict detection boundaries; the options will be put to
+  the maintainer before the specification is written.
+- **Later:** closure and finality of negotiations, leave and expiry,
+  evidence privacy, and the legal interpretation of agreement types. Partial agreements and
   negotiation concurrency are decided for M3 by
   [ADR-0007](spec/adr/ADR-0007-negotiation-event-graph.md).
 

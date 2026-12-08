@@ -13,10 +13,14 @@ and revoke, and anyone can check the result. No common Warded server is
 needed, and no provider owns the protocol.
 
 > **Status: early, pre-release.** The specification is a draft
-> (`warded/0.1`). Milestone M1 (signed multi-party agreements, verified by
-> two independent implementations) is done. Nothing here is ready for
-> production signatures yet; see [Roadmap](#roadmap) and
-> [Open decisions](#open-decisions).
+> (`warded/0.2`, which supersedes `warded/0.1`; a `warded/0.1` bundle is
+> reported as `E_UNSUPPORTED_SPEC`, see
+> [RFC-0004 §14](spec/RFC-0004-agreements.md)). Milestones M1 (signed
+> multi-party agreements) and M2 (delegated consent and verifiable
+> revocation) are specified and implemented by two independent verifiers;
+> the M2 design ([ADR-0005](spec/adr/ADR-0005-delegation-and-revocation.md))
+> is still *Proposed*. Nothing here is ready for production signatures yet;
+> see [Roadmap](#roadmap) and [Open decisions](#open-decisions).
 
 ---
 
@@ -59,7 +63,10 @@ The most important rule of the project:
   key signed it. Acting for someone else requires an explicit, verifiable
   delegation, and delegation can never amplify authority (milestone M2).
 - **Revocation freshness is explicit.** Every result says what revocation
-  evidence it relied on, including "none".
+  evidence it relied on: `key_revocation` (identity-key revocation, always
+  `"unsupported"` until M2b) and `delegation_revocation` (`"none"`,
+  `"fresh"` or `"unchecked"`), with the issue time of the status relied on
+  for each delegation link.
 - **The resource owner still decides.** A valid agreement is an input to an
   access-control decision, never a replacement for it. The system that
   controls a resource keeps enforcing its own rules.
@@ -92,7 +99,7 @@ full in [docs/PROJECT_HANDOFF.md](docs/PROJECT_HANDOFF.md) §3:
 - Constitutional integrity
 - Negotiated cooperation
 
-## What works today (M1)
+## What works today (M1 and M2)
 
 - **Strict canonical JSON** ([RFC-0006](spec/RFC-0006-canonical-json-and-signatures.md)).
   RFC 8785 (JCS) with a strict input profile: UTF-8 only, duplicate keys
@@ -107,12 +114,23 @@ full in [docs/PROJECT_HANDOFF.md](docs/PROJECT_HANDOFF.md) §3:
   - content-derived identifiers;
   - consents bound to one exact version and one exact role;
   - a fully specified validation algorithm and result object.
+- **Delegated consent and verifiable revocation**
+  ([RFC-0003](spec/RFC-0003-delegation-and-revocation.md)):
+  - an agent consents for a participant only through a signed delegation
+    chain (at most 8 links) that can never amplify authority (actions,
+    roles, agreements, counterparties, commitments, validity);
+  - revocation statuses signed by the delegator: a revoked link makes the
+    consent INVALID, and a link with `check: "status"` needs a status
+    listing it as active within `max_age` of the verification time;
+  - the chain check (VerifyChain) is a named procedure that M5 resource
+    servers will reuse.
 - **Two independent verifiers.**
   - Go: [`protocol/`](protocol/), standard library only.
   - TypeScript: [`interop/ts-verifier/`](interop/ts-verifier/), written from
     the specification alone, without reading the Go code.
-- **Shared test vectors** ([`testvectors/`](testvectors/)): 279 positive,
-  negative and adversarial cases. The two implementations agree on all of
+- **Shared test vectors** ([`testvectors/`](testvectors/)): positive,
+  negative and adversarial cases for canonicalization, agreements,
+  delegation and revocation. The two implementations agree on all of
   them, and CI checks this on every protocol change.
 
 ### Try it
@@ -133,7 +151,7 @@ Both print the same result and exit with 0 (VALID), 1 (INVALID) or 2
 (INDETERMINATE):
 
 ```json
-{"verdict":"VALID","error":null,"agreement_id":"sha256:c52d…","version_id":"sha256:c52d…","state":"ACCEPTED","missing_consents":[],"window":"WITHIN_VALIDITY","revocation":"none"}
+{"verdict":"VALID","error":null,"agreement_id":"sha256:a049ebc8…","version_id":"sha256:a049ebc8…","state":"ACCEPTED","missing_consents":[],"window":"WITHIN_VALIDITY","key_revocation":"unsupported","delegation_revocation":"none","authority":[]}
 ```
 
 To run the whole cross-implementation check:
@@ -150,7 +168,7 @@ The order is deliberate: verify locally first, network last.
 | Milestone | Content | Status |
 |---|---|---|
 | **M1** | Canonical JSON, signature profile, identities, signed multi-party agreements, two independent verifiers, shared vectors | Done |
-| **M2** | Delegated authority: an agent consents for someone only through a verifiable, attenuating delegation chain; verifiable revocation with explicit freshness | Next (design under review) |
+| **M2** | Delegated authority: an agent consents for someone only through a verifiable, attenuating delegation chain; verifiable revocation with explicit freshness ([RFC-0003](spec/RFC-0003-delegation-and-revocation.md)) | Specified and implemented in both verifiers; design ([ADR-0005](spec/adr/ADR-0005-delegation-and-revocation.md)) Proposed, awaiting maintainer decision |
 | M2b | Identity key rotation and recovery | Needs a decision |
 | **M3** | Negotiation as an append-only signed event graph with deterministic state; open but consent-based admission; independent new agreements | Planned |
 | **M4** | Explicit dependencies and conflicts; resolution only with the consent of affected actors | Planned |
@@ -215,8 +233,14 @@ rather than silently. Among the open ones (full list in
 - **Signature, hash and identifier profile**
   ([ADR-0004](spec/adr/ADR-0004-signature-profile.md), *Proposed*), notably
   the domain-separation prefix and `did:key` as the only identity type for
-  v0.1.
-- **Capability representation and revocation freshness sources** (M2).
+  `warded/0.2`.
+- **Delegation and revocation design** (M2,
+  [ADR-0005](spec/adr/ADR-0005-delegation-and-revocation.md), *Proposed*):
+  specified and implemented, but awaiting the maintainer's decision,
+  notably the rule that no delegate may be a participant of the agreement
+  (dual agency), retroactive revocation of delegated consents, and the
+  24-hour cap on `check: "none"` delegations (see "Open for maintainer
+  decision" in the ADR).
 - **Identity rotation, recovery and key compromise** (M2b): KERI-style
   pre-rotation, a web-anchored DID, or something else; and how historical
   signatures are judged after a compromise.

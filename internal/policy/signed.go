@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/wardedhq/gateway/internal/audit"
-	"github.com/wardedhq/gateway/internal/store"
+	"github.com/wardedhq/warded-mcp/internal/audit"
+	"github.com/wardedhq/warded-mcp/internal/store"
 )
 
 // The database is encrypted with an unauthenticated mode (AES-XTS), so its

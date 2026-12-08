@@ -15,15 +15,15 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/wardedhq/gateway/internal/audit"
-	"github.com/wardedhq/gateway/internal/keystore"
-	"github.com/wardedhq/gateway/internal/lock"
-	"github.com/wardedhq/gateway/internal/logx"
-	"github.com/wardedhq/gateway/internal/paths"
-	"github.com/wardedhq/gateway/internal/policy"
-	"github.com/wardedhq/gateway/internal/store"
-	"github.com/wardedhq/gateway/internal/untrusted"
-	"github.com/wardedhq/gateway/internal/wa"
+	"github.com/wardedhq/warded-mcp/internal/audit"
+	"github.com/wardedhq/warded-mcp/internal/keystore"
+	"github.com/wardedhq/warded-mcp/internal/lock"
+	"github.com/wardedhq/warded-mcp/internal/logx"
+	"github.com/wardedhq/warded-mcp/internal/paths"
+	"github.com/wardedhq/warded-mcp/internal/policy"
+	"github.com/wardedhq/warded-mcp/internal/store"
+	"github.com/wardedhq/warded-mcp/internal/untrusted"
+	"github.com/wardedhq/warded-mcp/internal/wa"
 )
 
 const timeFmt = "2006-01-02 15:04"

@@ -8,7 +8,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/wardedhq/gateway/internal/store"
+	"github.com/wardedhq/warded-mcp/internal/store"
 )
 
 // ConfirmChannel selects how outgoing messages are confirmed by the human.

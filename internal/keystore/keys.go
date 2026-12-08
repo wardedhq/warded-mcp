@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wardedhq/gateway/internal/paths"
+	"github.com/wardedhq/warded-mcp/internal/paths"
 )
 
 // subKeyInfoPrefix domain-separates warded's HKDF derivations.

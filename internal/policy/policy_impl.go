@@ -10,7 +10,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/wardedhq/gateway/internal/store"
+	"github.com/wardedhq/warded-mcp/internal/store"
 )
 
 // settingKey is the store settings key holding the JSON-encoded policy.

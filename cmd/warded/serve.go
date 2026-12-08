@@ -11,13 +11,13 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/rs/zerolog"
 
-	"github.com/wardedhq/gateway/internal/confirm"
-	"github.com/wardedhq/gateway/internal/lock"
-	"github.com/wardedhq/gateway/internal/logx"
-	"github.com/wardedhq/gateway/internal/mcpserver"
-	"github.com/wardedhq/gateway/internal/paths"
-	"github.com/wardedhq/gateway/internal/policy"
-	"github.com/wardedhq/gateway/internal/wa"
+	"github.com/wardedhq/warded-mcp/internal/confirm"
+	"github.com/wardedhq/warded-mcp/internal/lock"
+	"github.com/wardedhq/warded-mcp/internal/logx"
+	"github.com/wardedhq/warded-mcp/internal/mcpserver"
+	"github.com/wardedhq/warded-mcp/internal/paths"
+	"github.com/wardedhq/warded-mcp/internal/policy"
+	"github.com/wardedhq/warded-mcp/internal/wa"
 )
 
 // cmdServe runs the MCP server. It never writes to stdout itself: stdout is

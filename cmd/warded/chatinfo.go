@@ -9,8 +9,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/wardedhq/gateway/internal/store"
-	"github.com/wardedhq/gateway/internal/untrusted"
+	"github.com/wardedhq/warded-mcp/internal/store"
+	"github.com/wardedhq/warded-mcp/internal/untrusted"
 )
 
 // maxShownName caps third-party names printed by the CLI.

@@ -4,7 +4,7 @@
 
 Please report vulnerabilities **privately** through GitHub Security Advisories:
 
-**https://github.com/wardedhq/gateway/security/advisories/new**
+**https://github.com/wardedhq/warded-mcp/security/advisories/new**
 
 Do not open a public issue, pull request or discussion for a security problem.
 

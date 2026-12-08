@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wardedhq/gateway/internal/store"
+	"github.com/wardedhq/warded-mcp/internal/store"
 )
 
 // Limits.

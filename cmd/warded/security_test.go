@@ -15,13 +15,13 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/wardedhq/gateway/internal/confirm"
-	"github.com/wardedhq/gateway/internal/keystore"
-	"github.com/wardedhq/gateway/internal/lock"
-	"github.com/wardedhq/gateway/internal/paths"
-	"github.com/wardedhq/gateway/internal/policy"
-	"github.com/wardedhq/gateway/internal/store"
-	"github.com/wardedhq/gateway/internal/wa"
+	"github.com/wardedhq/warded-mcp/internal/confirm"
+	"github.com/wardedhq/warded-mcp/internal/keystore"
+	"github.com/wardedhq/warded-mcp/internal/lock"
+	"github.com/wardedhq/warded-mcp/internal/paths"
+	"github.com/wardedhq/warded-mcp/internal/policy"
+	"github.com/wardedhq/warded-mcp/internal/store"
+	"github.com/wardedhq/warded-mcp/internal/wa"
 )
 
 // memKeys is an in-memory credential store shared by every account.

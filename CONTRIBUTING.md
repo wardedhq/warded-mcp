@@ -1,6 +1,6 @@
-# Contributing to warded gateway
+# Contributing to warded
 
-Thanks for helping. warded gateway is a security tool: every change is
+Thanks for helping. warded is a security tool: every change is
 reviewed against the [security invariants](#security-invariants) below
 before anything else.
 
@@ -16,8 +16,8 @@ vectors) belong in [wardedhq/warded](https://github.com/wardedhq/warded).
 - Windows: nothing extra.
 
 ```sh
-git clone https://github.com/wardedhq/gateway
-cd gateway
+git clone https://github.com/wardedhq/warded-mcp
+cd warded-mcp
 go build ./cmd/warded
 ```
 

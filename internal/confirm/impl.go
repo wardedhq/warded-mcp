@@ -13,8 +13,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/wardedhq/gateway/internal/policy"
-	"github.com/wardedhq/gateway/internal/untrusted"
+	"github.com/wardedhq/warded-mcp/internal/policy"
+	"github.com/wardedhq/warded-mcp/internal/untrusted"
 )
 
 // MaxTextRunes is the longest message text (in Unicode code points) that

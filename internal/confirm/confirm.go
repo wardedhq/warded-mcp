@@ -12,7 +12,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/wardedhq/gateway/internal/policy"
+	"github.com/wardedhq/warded-mcp/internal/policy"
 )
 
 // Errors.

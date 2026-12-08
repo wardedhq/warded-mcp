@@ -1,4 +1,4 @@
-# golangci-lint v2 configuration for the gateway module.
+# golangci-lint v2 configuration for warded-mcp.
 version: "2"
 
 linters:

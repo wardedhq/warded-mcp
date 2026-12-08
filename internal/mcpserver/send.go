@@ -16,12 +16,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wardedhq/gateway/internal/audit"
-	"github.com/wardedhq/gateway/internal/confirm"
-	"github.com/wardedhq/gateway/internal/logx"
-	"github.com/wardedhq/gateway/internal/policy"
-	"github.com/wardedhq/gateway/internal/untrusted"
-	"github.com/wardedhq/gateway/internal/wa"
+	"github.com/wardedhq/warded-mcp/internal/audit"
+	"github.com/wardedhq/warded-mcp/internal/confirm"
+	"github.com/wardedhq/warded-mcp/internal/logx"
+	"github.com/wardedhq/warded-mcp/internal/policy"
+	"github.com/wardedhq/warded-mcp/internal/untrusted"
+	"github.com/wardedhq/warded-mcp/internal/wa"
 )
 
 // MaxDeclinedPerHour is the confirmation-fatigue guard: once more than this

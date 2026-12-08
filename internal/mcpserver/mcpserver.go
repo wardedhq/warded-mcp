@@ -11,11 +11,11 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/rs/zerolog"
-	"github.com/wardedhq/gateway/internal/audit"
-	"github.com/wardedhq/gateway/internal/confirm"
-	"github.com/wardedhq/gateway/internal/policy"
-	"github.com/wardedhq/gateway/internal/store"
-	"github.com/wardedhq/gateway/internal/wa"
+	"github.com/wardedhq/warded-mcp/internal/audit"
+	"github.com/wardedhq/warded-mcp/internal/confirm"
+	"github.com/wardedhq/warded-mcp/internal/policy"
+	"github.com/wardedhq/warded-mcp/internal/store"
+	"github.com/wardedhq/warded-mcp/internal/wa"
 )
 
 // Deps are the server's collaborators.

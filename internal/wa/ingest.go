@@ -10,8 +10,8 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 
-	"github.com/wardedhq/gateway/internal/logx"
-	"github.com/wardedhq/gateway/internal/store"
+	"github.com/wardedhq/warded-mcp/internal/logx"
+	"github.com/wardedhq/warded-mcp/internal/store"
 )
 
 // groupInfoTimeout bounds the one-off group subject lookup.

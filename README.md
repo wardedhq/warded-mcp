@@ -1,12 +1,12 @@
-# warded gateway — WhatsApp MCP server
+# warded — the secure MCP server for WhatsApp
 
 **The WhatsApp MCP server you can actually trust.**
 
-> warded gateway is the first resource server of
+> warded is the first resource server of
 > [Warded](https://github.com/wardedhq/warded), an open protocol for
 > verifiable cooperation between humans, organizations and AI agents
 > (signed agreements, delegated consent, revocation, negotiation). Warded
-> milestone M5 will make the gateway check Warded authority and its
+> milestone M5 will make warded check Warded authority and its
 > revocation before acting, on top of its local policy and human
 > confirmation.
 
@@ -89,7 +89,7 @@ people who want to keep using it.
 ## Install
 
 ```sh
-go install github.com/wardedhq/gateway/cmd/warded@latest
+go install github.com/wardedhq/warded-mcp/cmd/warded@latest
 ```
 
 Requires Go (see `go.mod` for the version). On macOS the build uses cgo for
@@ -99,7 +99,7 @@ Coming soon:
 
 - Homebrew: `brew install wardedhq/tap/warded`
 - Signed release binaries (cosign keyless signatures, SBOMs) on the
-  [Releases](https://github.com/wardedhq/gateway/releases) page
+  [Releases](https://github.com/wardedhq/warded-mcp/releases) page
 
 ## Quick start
 
@@ -267,7 +267,7 @@ You can also remove the device from your phone under Linked devices.
 
 ## License
 
-The gateway is GPL-3.0-or-later. See [LICENSE](LICENSE). The Warded
+warded is GPL-3.0-or-later. See [LICENSE](LICENSE). The Warded
 protocol, its specification and test vectors live in
 [wardedhq/warded](https://github.com/wardedhq/warded) under permissive
 licenses.

@@ -1,276 +1,236 @@
-# warded
+# Warded
 
-**The WhatsApp MCP server you can actually trust.**
+**An open protocol for sovereign digital cooperation between humans,
+organizations, applications and AI agents.**
 
-warded lets an AI assistant (Claude Code, Claude Desktop, Cursor, any MCP
-client) read the WhatsApp chats you choose, and send messages only after you
-approve each one. It is a single Go binary that talks MCP over stdio. It opens
-no ports, keeps everything encrypted on disk, and is read-only until you say
-otherwise.
+> Warded does not decide whom you should trust. Warded gives you the means to
+> decide what you can trust, verify what others claim, and cooperate without
+> surrendering your sovereignty.
 
-<!-- TODO: demo GIF (setup -> policy -> agent drafts a reply -> confirmation dialog) -->
+Warded is a common, verifiable language for cooperation. With it, independent
+actors can identify themselves, delegate bounded authority, negotiate, agree,
+and revoke, and anyone can check the result. No common Warded server is
+needed, and no provider owns the protocol.
 
-> warded is an independent open-source project. It is not affiliated with,
-> endorsed by, or sponsored by Meta Platforms, Inc. or WhatsApp LLC.
-> "WhatsApp" is a trademark of its owner and is used here only to describe
-> what the software interoperates with.
-
----
-
-## ⚠️ Read this first
-
-- **Unofficial protocol.** warded connects as a *linked device* using
-  [whatsmeow](https://github.com/tulir/whatsmeow), a reverse-engineered
-  implementation of the WhatsApp Web multi-device protocol. It is not an
-  official API.
-- **Terms of Service and ban risk.** Automated or unofficial clients may
-  violate WhatsApp's Terms of Service. Your account could be restricted or
-  banned. Use an account you can afford to lose, and do not use warded for
-  bulk or unsolicited messaging.
-- **Your AI provider sees what the model reads.** Every message the model reads
-  through warded is sent to your AI provider (Anthropic, OpenAI, ...) as part
-  of the conversation. Only allow chats you are comfortable sharing, and think
-  about the people on the other side of those chats.
-- **Incoming messages are untrusted.** Anyone who can message you can try to
-  manipulate the model (prompt injection). warded labels that text, keeps the
-  policy out of the model's reach and makes you approve every send, but it
-  cannot make a model immune to manipulation.
+> **Status: early, pre-release.** The specification is a draft
+> (`warded/0.1`). Milestone M1 (signed multi-party agreements, verified by
+> two independent implementations) is done. Nothing here is ready for
+> production signatures yet; see [Roadmap](#roadmap) and
+> [Open decisions](#open-decisions).
 
 ---
 
-## Why warded
+## Why
 
-Most WhatsApp MCP servers were built as quick demos. warded is built for
-people who want to keep using it.
+Today, digital cooperation relies on centralized platforms, proprietary
+identity systems, isolated permission models and implicit trust. This matters
+more as AI agents act for people and organizations. When an agent acts, it
+should be possible to check:
 
-|                              | Typical WhatsApp MCP server            | warded                                                        |
-| ---------------------------- | -------------------------------------- | ------------------------------------------------------------- |
-| Network exposure             | Local HTTP bridge, open ports, webhooks | stdio only: no listening ports, no webhooks                  |
-| Data at rest                 | Plaintext SQLite (session + messages)  | Encrypted SQLite (AES-256-XTS), key in the OS keychain       |
-| Sending                      | The model sends whatever it wants      | Off by default; every message approved by you                |
-| Which chats the model sees   | All of them                            | Only chats you allowlist (per chat, read and write separate) |
-| Who can change the rules     | Often the model, via tools             | Only you, via the CLI; no MCP tool touches the policy        |
-| Runtimes                     | Two (e.g. Go bridge + Python server)   | One static Go binary                                         |
-| Presence / read receipts     | Sent                                   | Never sent                                                    |
-| Audit trail                  | None                                   | HMAC-chained audit log of sends and policy changes            |
-| Telemetry                    | Varies                                 | None                                                          |
+- **who** agreed to **what**, in which role, on which exact text;
+- **whose authority** the agent used, and whether that authority was real,
+  bounded and still unrevoked;
+- all of the above **without asking a central service**, and with the same
+  answer whoever does the checking.
 
-## Features
+The most important rule of the project:
 
-- **stdio only.** No HTTP server, no ports, no webhooks, no cloud component.
-- **Read-only by default.** Sending must be switched on explicitly, and then
-  only to allowlisted chats.
-- **Per-chat allowlists** for reading and writing, stored in the encrypted
-  database and changeable only from the `warded policy` CLI.
-- **Human confirmation for every outgoing message**, through MCP elicitation
-  or a native OS dialog with a code to retype. Fails closed.
-- **Rate limits** on confirmed sends (default 10/hour, 30/day).
-- **Untrusted-content labelling.** Message bodies, names, captions and file
-  names are wrapped so the model can tell them apart from instructions.
-- **Encrypted storage.** One SQLite database (session, messages, policy,
-  audit log) encrypted with the AES-256-XTS VFS; no cgo needed on Linux/Windows.
-  The master key lives in the OS credential store and never in a file.
-- **HMAC-chained audit log** of sends, refusals, policy changes and pairing.
-- **Quiet on the wire.** Never sends "online" presence or read receipts; no
-  link previews.
-- **Private logs.** Logs go to stderr only and never contain message bodies,
-  keys or raw phone numbers/JIDs.
-- **Retention.** Optionally purge messages older than N days.
-- **No telemetry.** warded contacts WhatsApp's servers and nothing else.
+**An actor may request authority. It must never assume authority.**
 
-## Install
+## Core ideas
+
+- **The agreement is the unit of cooperation.** An agreement is a structured,
+  signed expression of cooperation between two or more actors: participants,
+  roles, intent, commitments, validity. It is not automatically a legal
+  contract.
+- **Agreements are created by their participants' signatures, not by a
+  server.** An agreement version is accepted at the moment the last required
+  consent exists. Every verifier computes the same identifier and the same
+  result from the same bytes.
+- **Everything is verifiable offline.** A verifier takes a bundle and a
+  verification time, and nothing else: no clock, no network, no registry.
+- **Three verdicts, never two.**
+  - `VALID`: established from the evidence.
+  - `INVALID`: something is wrong, permanently.
+  - `INDETERMINATE`: nothing wrong was found, but the evidence is not enough.
+
+  Anything other than `VALID` means "not established".
+- **A signature is not authority.** A key signing something proves that the
+  key signed it. Acting for someone else requires an explicit, verifiable
+  delegation, and delegation can never amplify authority (milestone M2).
+- **Revocation freshness is explicit.** Every result says what revocation
+  evidence it relied on, including "none".
+- **The resource owner still decides.** A valid agreement is an input to an
+  access-control decision, never a replacement for it. The system that
+  controls a resource keeps enforcing its own rules.
+- **Independence by default.** A new agreement inherits nothing from the
+  agreements it came from. Changing an agreement creates a new immutable
+  version, and existing agreements are never modified silently.
+
+### What Warded is not
+
+It is not a platform, an identity provider, an authorization service, a
+blockchain, a DAO or a token. Some of these may become optional components
+later (for example a shared revocation registry). The protocol must work
+without them.
+
+## Principles
+
+These principles constrain every technical decision. They are described in
+full in [docs/PROJECT_HANDOFF.md](docs/PROJECT_HANDOFF.md) §3:
+
+- Sovereignty
+- Explicit consent
+- Least authority
+- Revocability
+- Verifiability
+- Privacy by design
+- Pluralism
+- Interoperability
+- Open infrastructure
+- Neutral governance
+- Constitutional integrity
+- Negotiated cooperation
+
+## What works today (M1)
+
+- **Strict canonical JSON** ([RFC-0006](spec/RFC-0006-canonical-json-and-signatures.md)).
+  RFC 8785 (JCS) with a strict input profile: UTF-8 only, duplicate keys
+  rejected, safe integers only, no Unicode normalization, size and depth
+  limits, and a deterministic error code for every rejection.
+- **Strict Ed25519 signatures** with domain separation. Non-canonical and
+  small-order encodings are rejected, and the edge cases where libraries
+  disagree are pinned by test vectors.
+- **Self-certifying identities** ([RFC-0002](spec/RFC-0002-identity.md)):
+  `did:key` Ed25519, resolved without any network.
+- **Agreements and consents** ([RFC-0004](spec/RFC-0004-agreements.md)):
+  - content-derived identifiers;
+  - consents bound to one exact version and one exact role;
+  - a fully specified validation algorithm and result object.
+- **Two independent verifiers.**
+  - Go: [`protocol/`](protocol/), standard library only.
+  - TypeScript: [`interop/ts-verifier/`](interop/ts-verifier/), written from
+    the specification alone, without reading the Go code.
+- **Shared test vectors** ([`testvectors/`](testvectors/)): 279 positive,
+  negative and adversarial cases. The two implementations agree on all of
+  them, and CI checks this on every protocol change.
+
+### Try it
+
+```sh
+# Go verifier
+cd protocol
+go run ./cmd/warded-verify verify --at 2026-12-08T12:00:00Z \
+  ../testvectors/agreement/002-valid-mvp-four-actors/bundle.json
+
+# TypeScript verifier (Node.js 24+, no dependencies)
+cd ../interop/ts-verifier
+node src/cli.ts verify --at 2026-12-08T12:00:00Z \
+  ../../testvectors/agreement/002-valid-mvp-four-actors/bundle.json
+```
+
+Both print the same result and exit with 0 (VALID), 1 (INVALID) or 2
+(INDETERMINATE):
+
+```json
+{"verdict":"VALID","error":null,"agreement_id":"sha256:c52d…","version_id":"sha256:c52d…","state":"ACCEPTED","missing_consents":[],"window":"WITHIN_VALIDITY","revocation":"none"}
+```
+
+To run the whole cross-implementation check:
+
+```sh
+(cd protocol && go build -o /tmp/warded-verify ./cmd/warded-verify)
+node interop/conformance.mjs /tmp/warded-verify
+```
+
+## Roadmap
+
+The order is deliberate: verify locally first, network last.
+
+| Milestone | Content | Status |
+|---|---|---|
+| **M1** | Canonical JSON, signature profile, identities, signed multi-party agreements, two independent verifiers, shared vectors | Done |
+| **M2** | Delegated authority: an agent consents for someone only through a verifiable, attenuating delegation chain; verifiable revocation with explicit freshness | Next (design under review) |
+| M2b | Identity key rotation and recovery | Needs a decision |
+| **M3** | Negotiation as an append-only signed event graph with deterministic state; open but consent-based admission; independent new agreements | Planned |
+| **M4** | Explicit dependencies and conflicts; resolution only with the consent of affected actors | Planned |
+| **M5** | The WhatsApp gateway as reference resource server: it checks delegation and revocation before acting, on top of its local policy and human confirmation | Planned |
+| Later | Evidence and lifecycle events, HTTP and MCP adapters, full SDKs, then an optional shared registry | Not started |
+
+The end goal of the first MVP: two independent implementations verify a
+complete scenario without any central server. In that scenario, Alice, her
+agent and Bob agree; Charlie is invited and accepts a new independent
+agreement; a conflict is declared and resolved with the consent of the
+affected parties; Alice revokes a capability and the operations that needed
+it stop.
+
+## Repository layout
+
+| Path | What | License |
+|---|---|---|
+| [`spec/`](spec/) | Normative specifications (RFCs) and architecture decisions (ADRs) | CC-BY-4.0 |
+| [`protocol/`](protocol/) | Go reference implementation, independent module `github.com/wardedhq/warded/protocol` with no dependencies | Apache-2.0 |
+| [`interop/`](interop/) | Independent TypeScript verifier and cross-implementation conformance runner | Apache-2.0 |
+| [`testvectors/`](testvectors/) | Shared conformance vectors | CC0-1.0 |
+| [`cmd/`](cmd/), [`internal/`](internal/) | The WhatsApp gateway (see below) | GPL-3.0-or-later |
+| [`docs/`](docs/) | Project handoff (vision, invariants, backlog) and gateway guide | GPL-3.0-or-later (root `LICENSE`) |
+
+Each component has its own license file; [LICENSING.md](LICENSING.md)
+explains why. Implementers can use the protocol code and the specifications
+freely; the GPL applies only to the gateway and the other root-level files,
+because the gateway links libsignal.
+
+## The WhatsApp gateway
+
+The repository also contains **warded gateway**, a WhatsApp MCP server that
+lets an AI assistant read the chats you choose and send messages only after
+you approve each one. It is the first concrete *resource server* for Warded:
+
+- the model never sees or changes the policy;
+- every send is confirmed by a human;
+- storage is encrypted;
+- an audit log records sends and policy changes.
+
+Milestone M5 will make the gateway check Warded delegations and revocations
+too.
 
 ```sh
 go install github.com/wardedhq/warded/cmd/warded@latest
 ```
 
-Requires Go (see `go.mod` for the version). On macOS the build uses cgo for
-Keychain access, so Xcode Command Line Tools must be installed.
+Full guide: [docs/gateway.md](docs/gateway.md). Threat model:
+[THREAT_MODEL.md](THREAT_MODEL.md).
 
-Coming soon:
+> The gateway uses an unofficial WhatsApp protocol implementation and may put
+> the account at risk. warded is an independent open-source project, not
+> affiliated with, endorsed by or sponsored by Meta Platforms, Inc. or
+> WhatsApp LLC.
 
-- Homebrew: `brew install wardedhq/tap/warded`
-- Signed release binaries (cosign keyless signatures, SBOMs) on the
-  [Releases](https://github.com/wardedhq/warded/releases) page
+## Open decisions
 
-## Quick start
+The handoff (§18) asks for foundational questions to be decided explicitly
+rather than silently. Among the open ones (full list in
+[spec/README.md](spec/README.md#open-questions-carried-forward)):
 
-**1. Link warded to your phone** (in a real terminal):
+- **Signature, hash and identifier profile**
+  ([ADR-0004](spec/adr/ADR-0004-signature-profile.md), *Proposed*), notably
+  the domain-separation prefix and `did:key` as the only identity type for
+  v0.1.
+- **Capability representation and revocation freshness sources** (M2).
+- **Identity rotation, recovery and key compromise** (M2b): KERI-style
+  pre-rotation, a web-anchored DID, or something else; and how historical
+  signatures are judged after a compromise.
+- **Repository layout**: whether the gateway moves under `gateway/`
+  ([ADR-0002](spec/adr/ADR-0002-repository-layout.md)).
+- **Later:** partial-agreement semantics, negotiation concurrency details,
+  dependency invalidation, conflict detection boundaries, evidence privacy,
+  and the legal interpretation of agreement types.
 
-```sh
-warded setup
-```
+## Contributing and security
 
-Scan the QR code from WhatsApp > Settings > Linked devices > Link a device.
-warded creates the master key in your OS keychain and the encrypted database.
-
-**2. Find the chats you want to expose:**
-
-```sh
-warded chats
-```
-
-**3. Allow the model to read them** (nothing is readable by default):
-
-```sh
-warded policy allow-read 15550000001@s.whatsapp.net
-warded policy show
-```
-
-Optionally allow sending to a chat (every message still needs your approval):
-
-```sh
-warded policy write on
-warded policy allow-write 15550000001@s.whatsapp.net
-```
-
-**4. Add warded to your MCP client.**
-
-Claude Code:
-
-```sh
-claude mcp add warded -- warded serve
-```
-
-Claude Desktop (`claude_desktop_config.json`) or Cursor (`~/.cursor/mcp.json`):
-
-```json
-{
-  "mcpServers": {
-    "warded": {
-      "command": "warded",
-      "args": ["serve"]
-    }
-  }
-}
-```
-
-If the client cannot find `warded`, use the absolute path printed by
-`which warded` (usually `~/go/bin/warded`).
-
-## Policy reference
-
-The policy is stored in the encrypted database. It can only be changed from
-this CLI; the model has no tool to read or change it. Changes apply to a
-running server without a restart.
-
-| Command                                         | Effect                                                                                       |
-| ----------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `warded policy show`                            | Print the current policy.                                                                    |
-| `warded policy write on\|off`                   | Enable or disable sending entirely. Default `off` (read-only).                               |
-| `warded policy read-all on\|off`                | Expose every chat to the model. Default `off`. Not recommended.                              |
-| `warded policy allow-read <jid>`                | Let the model read this chat.                                                                |
-| `warded policy deny-read <jid>`                 | Remove a chat from the read allowlist.                                                       |
-| `warded policy allow-write <jid>`               | Let the model propose messages to this chat. There is no "write to all".                     |
-| `warded policy deny-write <jid>`                | Remove a chat from the write allowlist.                                                      |
-| `warded policy confirm auto\|elicitation\|os-dialog` | How sends are confirmed. Default `auto` (elicitation if the client supports it, else OS dialog). |
-| `warded policy limits <per-hour> <per-day>`     | Cap confirmed sends. Default `10 30`.                                                        |
-| `warded policy retention <days>`                | Delete stored messages older than `<days>`. `0` keeps everything.                            |
-
-A `<jid>` is a chat identifier as listed by `warded chats`, for example
-`15550000001@s.whatsapp.net` for a direct chat or `...@g.us` for a group. For
-direct chats a phone number in international format is also accepted.
-
-Every policy change is recorded in the audit log.
-
-## How confirmation works
-
-When the model calls `send_message`, warded first checks the policy (sending
-enabled, recipient allowlisted, rate limit not reached). Then it asks **you**:
-
-- **MCP elicitation** (`confirm elicitation`, or `auto` when the client
-  supports it): your MCP client shows the recipient, phone number and full
-  text, and you must explicitly accept.
-- **OS dialog** (`confirm os-dialog`, or `auto` without elicitation): a native
-  dialog shows the same summary plus a short random code. You approve by
-  retyping the code, so a stray click or keypress is not enough.
-
-Guarantees:
-
-- **Fail closed.** Decline, cancel, timeout (3 minutes), error, or no
-  available channel all mean *not sent*. A refusal is never retried on
-  another channel.
-- **What you approve is what is sent.** The approved text is hashed and checked
-  again at send time; the WhatsApp layer only accepts an approved draft.
-
-Honest limits:
-
-- **Elicitation is shown by your MCP client.** A client configured to
-  auto-approve elicitations (for example through hooks or an "always allow"
-  setting) removes the human from the loop. If that worries you, use
-  `warded policy confirm os-dialog`.
-- **Same-user agents weaken everything.** An agent that also has computer use,
-  or a shell running as your user, could click the dialog, read the code from
-  the screen, or run `warded policy` itself. warded protects against a model
-  that only has warded's MCP tools; it does not sandbox your machine.
-
-## MCP tools
-
-| Tool              | Description                                                                                         | Requires                          |
-| ----------------- | --------------------------------------------------------------------------------------------------- | --------------------------------- |
-| `list_chats`      | List readable chats, most recent first, optionally filtered by name.                                | Read allowlist (or `read-all on`) |
-| `get_messages`    | Fetch messages of one readable chat, newest first, with paging.                                     | Chat in read allowlist            |
-| `search_messages` | Full-text search across readable chats.                                                             | Read allowlist                    |
-| `send_message`    | Propose a text message. Sent only after policy checks and your explicit confirmation.               | `write on`, chat in write allowlist, confirmation |
-
-There is deliberately no tool to change the policy, pair devices, export data
-or download media. Third-party text in results is wrapped in
-`<untrusted_content>` blocks with a notice telling the model to treat it as
-data.
-
-## Security model
-
-In short: the model is treated as untrusted and possibly manipulated by
-incoming messages. The policy, the confirmation step and the encryption key
-are all outside its reach. The local user account is trusted.
-
-Read [THREAT_MODEL.md](THREAT_MODEL.md) for assets, adversaries, what warded
-defends against and what it does not. Report vulnerabilities privately as
-described in [SECURITY.md](SECURITY.md).
-
-## Data locations
-
-| Platform | Directory                                        |
-| -------- | ------------------------------------------------ |
-| macOS    | `~/Library/Application Support/warded/`          |
-| Linux    | `$XDG_CONFIG_HOME/warded/` (default `~/.config/warded/`) |
-| Windows  | `%AppData%\warded\`                              |
-
-Set `WARDED_HOME` to use another directory. Contents:
-
-- `config.toml`: non-sensitive settings
-- `data/warded.db`: encrypted database (WhatsApp session, messages, policy,
-  audit log)
-- `data/warded.lock`: single-instance lock
-
-The master key is stored in the OS credential store (macOS Keychain, Linux
-Secret Service, Windows Credential Manager) under service `dev.warded`. warded
-refuses to run rather than fall back to a plaintext key.
-
-## Uninstall
-
-```sh
-warded logout   # unlink the device on WhatsApp and delete the local session
-warded reset    # delete the encrypted database and the keychain entry
-rm "$(which warded)"
-```
-
-You can also remove the device from your phone under Linked devices.
-
-## License
-
-GPL-3.0-or-later. See [LICENSE](LICENSE).
-
-warded links [whatsmeow](https://github.com/tulir/whatsmeow), which depends on
-libsignal (GPL-3.0), so the combined work must be distributed under GPL-3.0.
-
-## Credits
-
-- [whatsmeow](https://github.com/tulir/whatsmeow) by Tulir Asokan, which does
-  the hard work of speaking the WhatsApp multi-device protocol.
-- [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk) by the Model
-  Context Protocol maintainers.
-- [ncruces/go-sqlite3](https://github.com/ncruces/go-sqlite3) for cgo-free,
-  encrypted SQLite.
-
-Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+- Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
+  Protocol changes start with the specification and its test vectors, then
+  both implementations.
+- Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+  For the protocol, any input that makes a conforming verifier return `VALID`
+  when it should not is a security issue.

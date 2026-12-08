@@ -55,6 +55,9 @@ archives:
     files:
       - LICENSE
       - README.md
+      - docs/gateway.md
+      - LICENSING.md
+      - CONTRIBUTING.md
       - SECURITY.md
       - THREAT_MODEL.md
 

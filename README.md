@@ -236,11 +236,11 @@ rather than silently. Among the open ones (full list in
   `warded/0.2`.
 - **Delegation and revocation design** (M2,
   [ADR-0005](spec/adr/ADR-0005-delegation-and-revocation.md), *Proposed*):
-  specified and implemented, but awaiting the maintainer's decision,
-  notably the rule that no delegate may be a participant of the agreement
-  (dual agency), retroactive revocation of delegated consents, and the
-  24-hour cap on `check: "none"` delegations (see "Open for maintainer
-  decision" in the ADR).
+  specified and implemented. The rule that no delegate may be a participant
+  of the agreement is decided (kept); still awaiting the maintainer's
+  decision: retroactive revocation of delegated consents, the 24-hour cap on
+  `check: "none"` delegations, and residual self-dealing such as dual agency
+  (see "Open for maintainer decision" in the ADR).
 - **Identity rotation, recovery and key compromise** (M2b): KERI-style
   pre-rotation, a web-anchored DID, or something else; and how historical
   signatures are judged after a compromise.

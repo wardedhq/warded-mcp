@@ -13,13 +13,13 @@ and revoke, and anyone can check the result. No common Warded server is
 needed, and no provider owns the protocol.
 
 > **Status: early, pre-release.** The specification is a draft
-> (`warded/0.2`, which supersedes `warded/0.1`; a `warded/0.1` bundle is
-> reported as `E_UNSUPPORTED_SPEC`, see
+> (`warded/0.3`, which supersedes `warded/0.2` and `warded/0.1`; an older
+> bundle is reported as `E_UNSUPPORTED_SPEC`, see
 > [RFC-0004 §14](spec/RFC-0004-agreements.md)). Milestones M1 (signed
 > multi-party agreements) and M2 (delegated consent and verifiable
 > revocation) are specified and implemented by two independent verifiers;
 > the M2 design ([ADR-0005](spec/adr/ADR-0005-delegation-and-revocation.md))
-> is still *Proposed*. Nothing here is ready for production signatures yet;
+> is *Accepted*. Nothing here is ready for production signatures yet;
 > see [Roadmap](#roadmap) and [Open decisions](#open-decisions).
 
 ---
@@ -151,7 +151,7 @@ Both print the same result and exit with 0 (VALID), 1 (INVALID) or 2
 (INDETERMINATE):
 
 ```json
-{"verdict":"VALID","error":null,"agreement_id":"sha256:a049ebc8…","version_id":"sha256:a049ebc8…","state":"ACCEPTED","missing_consents":[],"window":"WITHIN_VALIDITY","key_revocation":"unsupported","delegation_revocation":"none","authority":[]}
+{"verdict":"VALID","error":null,"agreement_id":"sha256:87e81733…","version_id":"sha256:87e81733…","state":"ACCEPTED","missing_consents":[],"window":"WITHIN_VALIDITY","key_revocation":"unsupported","delegation_revocation":"none","authority":[]}
 ```
 
 To run the whole cross-implementation check:
@@ -168,7 +168,7 @@ The order is deliberate: verify locally first, network last.
 | Milestone | Content | Status |
 |---|---|---|
 | **M1** | Canonical JSON, signature profile, identities, signed multi-party agreements, two independent verifiers, shared vectors | Done |
-| **M2** | Delegated authority: an agent consents for someone only through a verifiable, attenuating delegation chain; verifiable revocation with explicit freshness ([RFC-0003](spec/RFC-0003-delegation-and-revocation.md)) | Specified and implemented in both verifiers; design ([ADR-0005](spec/adr/ADR-0005-delegation-and-revocation.md)) Proposed, awaiting maintainer decision |
+| **M2** | Delegated authority: an agent consents for someone only through a verifiable, attenuating delegation chain; verifiable revocation with explicit freshness ([RFC-0003](spec/RFC-0003-delegation-and-revocation.md)) | Done: specified and implemented in both verifiers; design ([ADR-0005](spec/adr/ADR-0005-delegation-and-revocation.md)) Accepted |
 | M2b | Identity key rotation and recovery | Needs a decision |
 | **M3** | Negotiation as an append-only signed event graph with deterministic state; open but consent-based admission; independent new agreements | Planned |
 | **M4** | Explicit dependencies and conflicts; resolution only with the consent of affected actors | Planned |
@@ -234,14 +234,11 @@ rather than silently. Among the open ones (full list in
 - **Signature, hash and identifier profile**
   ([ADR-0004](spec/adr/ADR-0004-signature-profile.md), *Proposed*), notably
   the domain-separation prefix and `did:key` as the only identity type for
-  `warded/0.2`.
-- **Delegation and revocation design** (M2,
-  [ADR-0005](spec/adr/ADR-0005-delegation-and-revocation.md), *Proposed*):
-  specified and implemented. The rule that no delegate may be a participant
-  of the agreement is decided (kept); still awaiting the maintainer's
-  decision: retroactive revocation of delegated consents, the 24-hour cap on
-  `check: "none"` delegations, and residual self-dealing such as dual agency
-  (see "Open for maintainer decision" in the ADR).
+  `warded/0.3`.
+- **Durable delegated consent**: delegated consents stay retroactively
+  revocable until Warded can prove time (for example a countersigned
+  consent receipt); to be designed in M3 or with evidence
+  ([ADR-0005](spec/adr/ADR-0005-delegation-and-revocation.md), *Accepted*).
 - **Resource capabilities for M5**: UCAN or Biscuit, decided by the M5 ADR
   (the boundary itself is settled:
   [ADR-0006](spec/adr/ADR-0006-warded-ucan-boundary.md), *Accepted*,

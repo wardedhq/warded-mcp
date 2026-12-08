@@ -122,8 +122,8 @@ full in [docs/PROJECT_HANDOFF.md](docs/PROJECT_HANDOFF.md) §3:
   - revocation statuses signed by the delegator: a revoked link makes the
     consent INVALID, and a link with `check: "status"` needs a status
     listing it as active within `max_age` of the verification time;
-  - the chain check (VerifyChain) is a named procedure that M5 resource
-    servers will reuse.
+  - the chain check (VerifyChain) is a named procedure, reusable by any
+    system that needs to check consent authority.
 - **Two independent verifiers.**
   - Go: [`protocol/`](protocol/), standard library only.
   - TypeScript: [`interop/ts-verifier/`](interop/ts-verifier/), written from
@@ -172,7 +172,7 @@ The order is deliberate: verify locally first, network last.
 | M2b | Identity key rotation and recovery | Needs a decision |
 | **M3** | Negotiation as an append-only signed event graph with deterministic state; open but consent-based admission; independent new agreements | Planned |
 | **M4** | Explicit dependencies and conflicts; resolution only with the consent of affected actors | Planned |
-| **M5** | The WhatsApp gateway as reference resource server: it checks delegation and revocation before acting, on top of its local policy and human confirmation | Planned |
+| **M5** | The WhatsApp gateway as reference resource server: it checks resource capabilities (an existing system, UCAN as reference candidate, [ADR-0006](spec/adr/ADR-0006-warded-ucan-boundary.md)) and their revocation before acting, on top of its local policy and human confirmation | Planned |
 | Later | Evidence and lifecycle events, HTTP and MCP adapters, full SDKs, then an optional shared registry | Not started |
 
 The end goal of the first MVP: two independent implementations verify a
@@ -209,8 +209,9 @@ you approve each one. It is the first concrete *resource server* for Warded:
 - storage is encrypted;
 - an audit log records sends and policy changes.
 
-Milestone M5 will make the gateway check Warded delegations and revocations
-too.
+Milestone M5 will make the gateway check resource capabilities and their
+revocation too (UCAN as reference candidate, see
+[ADR-0006](spec/adr/ADR-0006-warded-ucan-boundary.md)).
 
 ```sh
 go install github.com/wardedhq/warded/cmd/warded@latest
@@ -241,6 +242,10 @@ rather than silently. Among the open ones (full list in
   decision: retroactive revocation of delegated consents, the 24-hour cap on
   `check: "none"` delegations, and residual self-dealing such as dual agency
   (see "Open for maintainer decision" in the ADR).
+- **Resource capabilities for M5**: UCAN or Biscuit, decided by the M5 ADR
+  (the boundary itself is settled:
+  [ADR-0006](spec/adr/ADR-0006-warded-ucan-boundary.md), *Accepted*,
+  keeps consent authority native).
 - **Identity rotation, recovery and key compromise** (M2b): KERI-style
   pre-rotation, a web-anchored DID, or something else; and how historical
   signatures are judged after a compromise.

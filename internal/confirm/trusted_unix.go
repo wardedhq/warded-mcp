@@ -8,9 +8,6 @@ import (
 	"syscall"
 )
 
-// trustedToolDirs are the only directories a dialog helper is taken from.
-var trustedToolDirs = []string{"/usr/bin", "/bin", "/usr/local/bin"}
-
 // findTrustedTool returns the first names[i] found in dirs (in that order
 // of preference) that is a regular executable file which, like every
 // directory above it, is owned by root and not writable by group or

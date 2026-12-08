@@ -166,7 +166,7 @@ func isHexID(id string) bool {
 	}
 	for i := 0; i < len(id); i++ {
 		c := id[i]
-		if !(c >= '0' && c <= '9' || c >= 'A' && c <= 'F' || c >= 'a' && c <= 'f') {
+		if !isHexDigit(c) {
 			return false
 		}
 	}
@@ -479,4 +479,9 @@ func orDash(s string) string {
 		return "-"
 	}
 	return s
+}
+
+// isHexDigit reports whether c is an ASCII hexadecimal digit.
+func isHexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'A' && c <= 'F' || c >= 'a' && c <= 'f'
 }

@@ -129,7 +129,9 @@ func (c *client) ownForms() []string {
 func (c *client) recordRetryAudience(ctx context.Context, id types.MessageID, to types.JID) {
 	users := c.ownForms()
 	if to.Server == types.GroupServer {
-		if data, err := c.cli.DangerousInternals().GetCachedGroupData(ctx, to); err == nil && data != nil {
+		// whatsmeow exposes its cached group member list only through
+		// DangerousInternals; this read must see the same list the send uses.
+		if data, err := c.cli.DangerousInternals().GetCachedGroupData(ctx, to); err == nil && data != nil { //nolint:staticcheck // SA1019: no public equivalent
 			for _, m := range data.Members {
 				users = append(users, c.forms(ctx, m)...)
 			}

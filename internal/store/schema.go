@@ -87,7 +87,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after a successful Commit
 
 	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS warded_meta (
 	schema_version INTEGER NOT NULL

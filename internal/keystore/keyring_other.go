@@ -13,6 +13,10 @@ import (
 	"github.com/zalando/go-keyring"
 )
 
+// backendTimeout bounds every call into an OS credential store whose
+// prompts can block indefinitely (e.g. Secret Service unlock dialogs).
+const backendTimeout = 15 * time.Second
+
 func newPlatform(account string) KeyStore { return newKeyringStore(Service, account) }
 
 // keyringStore keeps the key hex-encoded in the platform credential store

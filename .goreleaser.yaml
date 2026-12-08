@@ -1,0 +1,94 @@
+# GoReleaser configuration for warded.
+#
+# IMPORTANT: this config must run on macOS. The darwin builds use cgo (the
+# macOS Keychain integration links the Security framework), which cannot be
+# cross-compiled from Linux. Linux and Windows builds are pure Go
+# (CGO_ENABLED=0) and build fine from macOS.
+#
+# No release workflow exists yet; see CONTRIBUTING.md.
+version: 2
+
+project_name: warded
+
+before:
+  hooks:
+    - go mod verify
+
+builds:
+  - id: warded-nocgo
+    main: ./cmd/warded
+    binary: warded
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+  - id: warded-darwin
+    main: ./cmd/warded
+    binary: warded
+    env:
+      - CGO_ENABLED=1
+    goos: [darwin]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    # TODO: sign with a Developer ID certificate and notarize the darwin
+    # binaries (e.g. GoReleaser `notarize.macos`). The Keychain item binding to
+    # the binary only holds across upgrades for a consistently signed binary.
+
+archives:
+  - id: warded
+    ids: [warded-nocgo, warded-darwin]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+      - SECURITY.md
+      - THREAT_MODEL.md
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+sboms:
+  - id: archive-sbom
+    artifacts: archive
+    # Uses syft (must be installed on the release runner).
+
+signs:
+  # Keyless cosign signature over the checksums file (Sigstore, OIDC identity
+  # of the release workflow). Verify with `cosign verify-blob --bundle`.
+  - id: cosign-keyless
+    cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - "--yes"
+    output: true
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+release:
+  draft: true
+  prerelease: auto

@@ -17,10 +17,6 @@ import (
 // subKeyInfoPrefix domain-separates warded's HKDF derivations.
 const subKeyInfoPrefix = "warded/"
 
-// backendTimeout bounds every call into an OS credential store whose
-// prompts can block indefinitely (e.g. Secret Service unlock dialogs).
-const backendTimeout = 15 * time.Second
-
 func newMasterKey() ([]byte, error) {
 	k := make([]byte, KeySize)
 	if _, err := rand.Read(k); err != nil {

@@ -83,7 +83,7 @@ func (c *cli) requireTerminal() error {
 func (c *cli) prompt(msg string) (string, error) {
 	fmt.Fprint(c.out, msg)
 	line, err := c.in.ReadString('\n')
-	if err != nil && !(errors.Is(err, io.EOF) && line != "") {
+	if err != nil && (!errors.Is(err, io.EOF) || line == "") {
 		return "", fmt.Errorf("read answer: %w", err)
 	}
 	return strings.TrimSpace(line), nil

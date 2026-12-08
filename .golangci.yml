@@ -1,0 +1,14 @@
+# golangci-lint v2 configuration for the gateway module (root go.mod).
+# The protocol/ module has its own CI job (go vet, tests, fuzz smoke).
+version: "2"
+
+linters:
+  exclusions:
+    # Restore golangci-lint v1's default errcheck exclusion (EXC0001): an
+    # unchecked error is not reported when the callee name matches *print,
+    # *printf, *println, *Close, *Flush, os.Std{out,err}.*, os.Remove(All)
+    # or os.(Un)Setenv, whatever the receiver or writer. When writing to a
+    # file or committing data, check these errors explicitly anyway: the
+    # linter will not remind you.
+    presets:
+      - std-error-handling

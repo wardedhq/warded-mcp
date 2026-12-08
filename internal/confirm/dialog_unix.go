@@ -12,6 +12,9 @@ import (
 	"strings"
 )
 
+// trustedToolDirs are the only directories a dialog helper is taken from.
+var trustedToolDirs = []string{"/usr/bin", "/bin", "/usr/local/bin"}
+
 // helperToolAvailable reports whether a trusted dialog helper is installed.
 func helperToolAvailable() bool { return findDialogTool() != "" }
 

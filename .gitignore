@@ -1,0 +1,32 @@
+# Binaries
+/warded
+/warded.exe
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+
+# Release output
+dist/
+
+# Databases (never commit a WhatsApp session or messages)
+*.db
+*.db-*
+*.db.*
+*.sqlite
+*.sqlite-*
+
+# Secrets
+.env
+.env.*
+
+# Coverage
+*.out
+coverage.*
+*.coverprofile
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

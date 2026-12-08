@@ -1,0 +1,80 @@
+// Package audit is an append-only, HMAC-chained log of security-relevant
+// events (confirmed sends, declined sends, policy changes, pairing), stored
+// in the encrypted database. Each entry's MAC covers the previous MAC, so
+// any modification or reordering is detected by Verify.
+package audit
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/wardedhq/warded/internal/store"
+)
+
+// Kinds of audit entries.
+const (
+	KindSendConfirmed = "send.confirmed"
+	// KindSendApproved is written after the human approved a message and
+	// before it is handed to WhatsApp; sending is refused if it cannot be
+	// written. Rate limits count it, so a message whose outcome could not
+	// be recorded still counts.
+	KindSendApproved  = "send.approved"
+	KindSendDeclined  = "send.declined"
+	KindSendFailed    = "send.failed"
+	KindPolicyChanged = "policy.changed"
+	KindPaired        = "device.paired"
+	KindUnpaired      = "device.unpaired"
+)
+
+// ErrTampered means the chain does not verify.
+var ErrTampered = errors.New("audit: log chain verification failed")
+
+// Entry is one audit record. Detail must never contain message bodies;
+// store a hash of the text instead.
+type Entry struct {
+	Seq    int64
+	Time   time.Time
+	Kind   string
+	Detail string
+	MAC    []byte
+}
+
+// Log is the audit log.
+type Log struct {
+	st  *store.Store
+	key []byte
+}
+
+// New returns a Log using key (derive it with keystore.SubKey(master, "audit")).
+// It creates its table if needed.
+func New(ctx context.Context, st *store.Store, key []byte) (*Log, error) { return newLog(ctx, st, key) }
+
+// Append adds an entry and returns it.
+func (l *Log) Append(ctx context.Context, kind, detail string) (Entry, error) {
+	return l.append(ctx, kind, detail)
+}
+
+// AppendTx adds an entry inside the caller's write transaction (which must
+// have been started with BEGIN IMMEDIATE, the store's default), so the entry
+// and the caller's other writes commit or roll back together.
+func (l *Log) AppendTx(ctx context.Context, tx *sql.Tx, kind, detail string) (Entry, error) {
+	return l.appendTx(ctx, tx, kind, detail)
+}
+
+// Last returns the newest entry of kind, and false when there is none.
+func (l *Log) Last(ctx context.Context, kind string) (Entry, bool, error) {
+	return l.last(ctx, kind)
+}
+
+// Verify checks the whole chain and returns ErrTampered on mismatch.
+func (l *Log) Verify(ctx context.Context) error { return l.verify(ctx) }
+
+// CountSince counts entries of kind newer than since (used for rate limits).
+func (l *Log) CountSince(ctx context.Context, kind string, since time.Time) (int, error) {
+	return l.countSince(ctx, kind, since)
+}
+
+// Tail returns the last n entries, newest first.
+func (l *Log) Tail(ctx context.Context, n int) ([]Entry, error) { return l.tail(ctx, n) }

@@ -1,7 +1,34 @@
-# Contributing to warded
+# Contributing to Warded
 
-Thanks for helping. warded is a security tool, so changes are reviewed
-against the invariants below before anything else.
+Thanks for helping. This repository holds two things with different rules:
+
+- the **Warded protocol**: `spec/`, `protocol/`, `interop/` and
+  `testvectors/` (see [Protocol changes](#protocol-changes));
+- the **WhatsApp gateway**: `cmd/` and `internal/`, a security tool whose
+  changes are reviewed against the [security invariants](#security-invariants)
+  below before anything else.
+
+## Protocol changes
+
+- The specification comes first. A behaviour change starts in `spec/`, then
+  the vectors in `testvectors/` (the generator is
+  `protocol/internal/vectorgen`; expected results are written from the
+  specification, never computed by the verifier), then both implementations.
+- `protocol/` uses the Go standard library only and never imports the
+  gateway. The TypeScript verifier has no npm dependencies.
+- Before opening a pull request:
+
+```sh
+cd protocol && test -z "$(gofmt -l .)" && go vet ./... && go test -race ./...
+cd ../interop/ts-verifier && npm test && npm run vectors && npm run typecheck
+cd ../.. && (cd protocol && go build -o /tmp/warded-verify ./cmd/warded-verify) \
+  && node interop/conformance.mjs /tmp/warded-verify
+```
+
+- Foundational choices (cryptography, identity, authority, revocation) are
+  recorded as ADRs in `spec/adr/`, with the alternatives considered.
+
+The rest of this document is about the gateway.
 
 ## Development setup
 
@@ -83,7 +110,9 @@ description and explain why the invariant still holds.
 ## Pull requests
 
 - Keep pull requests focused; open an issue first for larger changes.
-- Update README.md / THREAT_MODEL.md when behaviour or guarantees change.
+- Update README.md, docs/gateway.md or THREAT_MODEL.md when behaviour or
+  guarantees change. Protocol changes update the specification in `spec/` and
+  the vectors in `testvectors/` together with both implementations.
 - Security vulnerabilities: do **not** open a pull request; follow
   [SECURITY.md](SECURITY.md).
 

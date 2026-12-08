@@ -22,8 +22,9 @@ needed, and no provider owns the protocol.
 > is *Accepted*. Milestone M3 (autonomous negotiation,
 > [RFC-0005](spec/RFC-0005-negotiation.md)) is specified and its design
 > ([ADR-0007](spec/adr/ADR-0007-negotiation-event-graph.md)) is
-> *Accepted*; its implementation, and the move of both verifiers to
-> `warded/0.4`, are in progress. Nothing here is ready for production
+> *Accepted*; the Go reference verifier and the clean-room TypeScript
+> verifier implement it under `warded/0.4` and agree on its test vectors.
+> Nothing here is ready for production
 > signatures yet; see [Roadmap](#roadmap) and
 > [Open decisions](#open-decisions).
 
@@ -135,7 +136,7 @@ full in [docs/PROJECT_HANDOFF.md](docs/PROJECT_HANDOFF.md) §3:
     the specification alone, without reading the Go code.
 - **Shared test vectors** ([`testvectors/`](testvectors/)): positive,
   negative and adversarial cases for canonicalization, agreements,
-  delegation and revocation. The two implementations agree on all of
+  delegation and revocation, and negotiation. The two implementations agree on all of
   them, and CI checks this on every protocol change.
 
 ### Try it
@@ -156,7 +157,15 @@ Both print the same result and exit with 0 (VALID), 1 (INVALID) or 2
 (INDETERMINATE):
 
 ```json
-{"verdict":"VALID","error":null,"agreement_id":"sha256:87e81733…","version_id":"sha256:87e81733…","state":"ACCEPTED","missing_consents":[],"window":"WITHIN_VALIDITY","key_revocation":"unsupported","delegation_revocation":"none","authority":[]}
+{"verdict":"VALID","error":null,"agreement_id":"sha256:cb4eb6ea…","version_id":"sha256:cb4eb6ea…","state":"ACCEPTED","missing_consents":[],"window":"WITHIN_VALIDITY","key_revocation":"unsupported","delegation_revocation":"none","authority":[]}
+```
+
+A negotiation bundle (RFC-0005) is verified with `verify-negotiation`, which
+takes the same arguments and exit codes:
+
+```sh
+node src/cli.ts verify-negotiation --at 2026-12-08T12:00:00Z \
+  ../../testvectors/negotiation/001-mvp-resolved-self-signed/negotiation.json
 ```
 
 To run the whole cross-implementation check:
@@ -175,7 +184,7 @@ The order is deliberate: verify locally first, network last.
 | **M1** | Canonical JSON, signature profile, identities, signed multi-party agreements, two independent verifiers, shared vectors | Done |
 | **M2** | Delegated authority: an agent consents for someone only through a verifiable, attenuating delegation chain; verifiable revocation with explicit freshness ([RFC-0003](spec/RFC-0003-delegation-and-revocation.md)) | Done: specified and implemented in both verifiers; design ([ADR-0005](spec/adr/ADR-0005-delegation-and-revocation.md)) Accepted |
 | M2b | Identity key rotation and recovery | Needs a decision |
-| **M3** | Negotiation as an append-only signed event graph with deterministic state; open but consent-based admission; independent new agreements ([RFC-0005](spec/RFC-0005-negotiation.md)) | In progress: specified (`warded/0.4`), design ([ADR-0007](spec/adr/ADR-0007-negotiation-event-graph.md)) Accepted; implementation and vectors pending |
+| **M3** | Negotiation as an append-only signed event graph with deterministic state; open but consent-based admission; independent new agreements ([RFC-0005](spec/RFC-0005-negotiation.md)) | In progress: specified (`warded/0.4`), design ([ADR-0007](spec/adr/ADR-0007-negotiation-event-graph.md)) Accepted; Go reference verifier, TypeScript verifier and `negotiation/` vectors done |
 | **M4** | Explicit dependencies and conflicts; resolution only with the consent of affected actors | Planned |
 | **M5** | The WhatsApp gateway as reference resource server: it checks resource capabilities (an existing system, UCAN as reference candidate, [ADR-0006](spec/adr/ADR-0006-warded-ucan-boundary.md)) and their revocation before acting, on top of its local policy and human confirmation | Planned |
 | Later | Evidence and lifecycle events, HTTP and MCP adapters, full SDKs, then an optional shared registry | Not started |

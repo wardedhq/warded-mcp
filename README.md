@@ -13,14 +13,19 @@ and revoke, and anyone can check the result. No common Warded server is
 needed, and no provider owns the protocol.
 
 > **Status: early, pre-release.** The specification is a draft
-> (`warded/0.3`, which supersedes `warded/0.2` and `warded/0.1`; an older
-> bundle is reported as `E_UNSUPPORTED_SPEC`, see
+> (`warded/0.4`, which supersedes `warded/0.3`, `warded/0.2` and
+> `warded/0.1`; an older bundle is reported as `E_UNSUPPORTED_SPEC`, see
 > [RFC-0004 §14](spec/RFC-0004-agreements.md)). Milestones M1 (signed
 > multi-party agreements) and M2 (delegated consent and verifiable
 > revocation) are specified and implemented by two independent verifiers;
 > the M2 design ([ADR-0005](spec/adr/ADR-0005-delegation-and-revocation.md))
-> is *Accepted*. Nothing here is ready for production signatures yet;
-> see [Roadmap](#roadmap) and [Open decisions](#open-decisions).
+> is *Accepted*. Milestone M3 (autonomous negotiation,
+> [RFC-0005](spec/RFC-0005-negotiation.md)) is specified and its design
+> ([ADR-0007](spec/adr/ADR-0007-negotiation-event-graph.md)) is
+> *Accepted*; its implementation, and the move of both verifiers to
+> `warded/0.4`, are in progress. Nothing here is ready for production
+> signatures yet; see [Roadmap](#roadmap) and
+> [Open decisions](#open-decisions).
 
 ---
 
@@ -170,7 +175,7 @@ The order is deliberate: verify locally first, network last.
 | **M1** | Canonical JSON, signature profile, identities, signed multi-party agreements, two independent verifiers, shared vectors | Done |
 | **M2** | Delegated authority: an agent consents for someone only through a verifiable, attenuating delegation chain; verifiable revocation with explicit freshness ([RFC-0003](spec/RFC-0003-delegation-and-revocation.md)) | Done: specified and implemented in both verifiers; design ([ADR-0005](spec/adr/ADR-0005-delegation-and-revocation.md)) Accepted |
 | M2b | Identity key rotation and recovery | Needs a decision |
-| **M3** | Negotiation as an append-only signed event graph with deterministic state; open but consent-based admission; independent new agreements | Planned |
+| **M3** | Negotiation as an append-only signed event graph with deterministic state; open but consent-based admission; independent new agreements ([RFC-0005](spec/RFC-0005-negotiation.md)) | In progress: specified (`warded/0.4`), design ([ADR-0007](spec/adr/ADR-0007-negotiation-event-graph.md)) Accepted; implementation and vectors pending |
 | **M4** | Explicit dependencies and conflicts; resolution only with the consent of affected actors | Planned |
 | **M5** | The WhatsApp gateway as reference resource server: it checks resource capabilities (an existing system, UCAN as reference candidate, [ADR-0006](spec/adr/ADR-0006-warded-ucan-boundary.md)) and their revocation before acting, on top of its local policy and human confirmation | Planned |
 | Later | Evidence and lifecycle events, HTTP and MCP adapters, full SDKs, then an optional shared registry | Not started |
@@ -234,11 +239,17 @@ rather than silently. Among the open ones (full list in
 - **Signature, hash and identifier profile**
   ([ADR-0004](spec/adr/ADR-0004-signature-profile.md), *Proposed*), notably
   the domain-separation prefix and `did:key` as the only identity type for
-  `warded/0.3`.
+  `warded/0.4`.
 - **Durable delegated consent**: delegated consents stay retroactively
   revocable until Warded can prove time (for example a countersigned
-  consent receipt); to be designed in M3 or with evidence
-  ([ADR-0005](spec/adr/ADR-0005-delegation-and-revocation.md), *Accepted*).
+  consent receipt); deferred to the evidence work
+  ([ADR-0005](spec/adr/ADR-0005-delegation-and-revocation.md),
+  [ADR-0007](spec/adr/ADR-0007-negotiation-event-graph.md), both
+  *Accepted*).
+- **Agents in negotiations**: in M3 agents act only through delegated
+  consent; signing negotiation events for a principal needs a
+  negotiation-scoped delegation caveat, the first M3.1 / M4 item
+  ([ADR-0007](spec/adr/ADR-0007-negotiation-event-graph.md), decision D5).
 - **Resource capabilities for M5**: UCAN or Biscuit, decided by the M5 ADR
   (the boundary itself is settled:
   [ADR-0006](spec/adr/ADR-0006-warded-ucan-boundary.md), *Accepted*,
@@ -248,9 +259,11 @@ rather than silently. Among the open ones (full list in
   signatures are judged after a compromise.
 - **Repository layout**: whether the gateway moves under `gateway/`
   ([ADR-0002](spec/adr/ADR-0002-repository-layout.md)).
-- **Later:** partial-agreement semantics, negotiation concurrency details,
-  dependency invalidation, conflict detection boundaries, evidence privacy,
-  and the legal interpretation of agreement types.
+- **Later:** amendments, closure and finality of negotiations, dependency
+  invalidation, conflict detection boundaries (M4), evidence privacy, and
+  the legal interpretation of agreement types. Partial agreements and
+  negotiation concurrency are decided for M3 by
+  [ADR-0007](spec/adr/ADR-0007-negotiation-event-graph.md).
 
 ## Contributing and security
 

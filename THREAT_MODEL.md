@@ -246,6 +246,18 @@ Cases:
   and telling everyone who holds agreements you accepted
   ([docs/authority.md](docs/authority.md#recovery)). A `did:warded` owner
   (DID-only mode) supports key rotation.
+- **Stolen recovery codes (`did:warded`).** Whoever holds enough rotation
+  keys of an earlier state of the owner identity can sign a second
+  rotation from it: a fork. `warded owner kel import` shows a fork in
+  full, with the keys each branch declares compromised, and stores it only
+  on approval, as evidence: every check then refuses keys introduced at the
+  fork or after it (`E_KEL_DUPLICITY`), and no key of the identity is
+  current, so no new permission or status of it can be added. No rule
+  picks a branch: start a new identity. The import checks the file's key
+  events together with those already held, and refuses them, storing
+  nothing, when they are not valid together, leave a gap or hold an
+  element this version cannot read: stored, they would only make every
+  check of the owner's keys INDETERMINATE.
 - **Selective rollback.** Each row of the permission data carries a MAC,
   and the set of rows carries a MAC bound to the newest `authority.changed`
   entry of the HMAC-chained audit log. Putting back, deleting or adding any

@@ -3,19 +3,19 @@
 package authcli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/wardedhq/warded-mcp/internal/agentkey"
 	"github.com/wardedhq/warded-mcp/internal/authstore"
 	"github.com/wardedhq/warded-mcp/internal/ownerkey"
-	"github.com/wardedhq/warded/protocol/canonical"
 	"github.com/wardedhq/warded/protocol/identity"
-	"github.com/wardedhq/warded/protocol/keylog"
 )
 
 // errLogBehind is shown when the database's signing log is behind the
@@ -434,7 +434,14 @@ func (e *Env) OwnerLogExport(ctx context.Context, args []string) error {
 	return nil
 }
 
-// OwnerKELImport runs `warded owner kel import FILE` (DID-only mode, did:warded owner).
+// forkDialogLines is the most lines of a fork's report the approval dialog
+// shows; the terminal shows them all.
+const forkDialogLines = 24
+
+// OwnerKELImport runs `warded owner kel import FILE` (DID-only mode,
+// did:warded owner). The file's key events are merged with those held for
+// the owner and verified together (planKELImport). What is new is stored
+// after approval in a system dialog; a fork is shown in full first.
 func (e *Env) OwnerKELImport(ctx context.Context, args []string) error {
 	if len(args) != 1 {
 		return usagef("usage: warded owner kel import FILE")
@@ -455,45 +462,65 @@ func (e *Env) OwnerKELImport(ctx context.Context, args []string) error {
 	if owner == "" || !identity.IsDIDWarded(owner) {
 		return errors.New("key events are only needed for a did:warded owner: pin one first with `warded owner init --did DID`")
 	}
-	res := keylog.VerifyKeyEvents(data)
-	if res.Verdict == keylog.Invalid {
-		return fmt.Errorf("the key event log is not valid (%s); nothing was imported", deref(res.Error))
+	if snap.OwnerMode() != authstore.OwnerModeDID {
+		return fmt.Errorf("key events are imported only for an external owner (DID-only mode), and %s is not one "+
+			"here; nothing was imported", owner)
 	}
-	root, err := canonical.Parse(data)
+	imp, err := planKELImport(owner, heldEvents(snap, owner), data)
 	if err != nil {
 		return err
 	}
-	evs, ok := root.Get("key_events")
-	if !ok || evs.Kind != canonical.KindArray || len(evs.Elems) == 0 || len(evs.Elems) > keylog.MaxEvents {
-		return fmt.Errorf("the file must hold a key event log of 1 to %d events", keylog.MaxEvents)
-	}
-	var rows []authstore.KeyEvent
-	for _, ev := range evs.Elems {
-		id, ok := keylog.EventIdentity(ev)
-		if !ok || id != owner {
-			return fmt.Errorf("the log holds events of another identity than the owner %s; nothing was imported", owner)
-		}
-		p, ok := ev.Get("payload")
-		if !ok {
-			return errors.New("a key event has no payload")
-		}
-		rows = append(rows, authstore.KeyEvent{ID: keylog.EventID(p), Identity: id, Bytes: canonical.Encode(ev)})
-	}
-	var report *keylog.IdentityReport
-	for i := range res.Identities {
-		if res.Identities[i].Identity == owner {
-			report = &res.Identities[i]
+	fork := imp.forkLines()
+	if len(fork) > 0 {
+		e.println("WARNING: the key events of your owner fork: two rotations or more were signed from the same state.")
+		for _, l := range fork {
+			e.println(l)
 		}
 	}
-	if report == nil || report.Tip == nil {
-		return errors.New("the log does not start at the owner's inception; nothing was imported")
+	if len(imp.add) == 0 {
+		if imp.inFile == 1 {
+			e.println("The key event of the file is already held; nothing was imported.")
+		} else {
+			e.printf("The %d key events of the file are already held; nothing was imported.\n", imp.inFile)
+		}
+		e.printKELState(imp)
+		return nil
 	}
-	if err := e.Approve(ctx, "warded: import key events?",
-		fmt.Sprintf("Import %d key events of %s? They decide which keys may sign permissions for the owner.", len(rows), owner)); err != nil {
+	title := "warded: import key events?"
+	body := fmt.Sprintf("Import %s of %s? They decide which keys count for your owner.",
+		plural(len(imp.add), "key event", "key events"), owner)
+	if len(fork) > 0 {
+		title = "warded: import key events that fork?"
+		shown := fork
+		if len(shown) > forkDialogLines {
+			shown = append(slices.Clone(fork[:forkDialogLines-1]),
+				fmt.Sprintf("… and %d more lines, shown in the terminal.", len(fork)-forkDialogLines+1))
+		}
+		body += "\n\nWARNING: two rotations or more were signed from the same state: someone holds enough recovery " +
+			"codes (rotation keys) of an earlier state of this identity.\n" + strings.Join(shown, "\n") +
+			"\n\nAfter the import, every check of your owner's keys sees both branches (" + imp.res.Verdict + ", " +
+			resultCode(imp.res) + "): keys introduced at the fork or after it do not count, and no key of the " +
+			"identity is current any more, so no new permission or status it signs can be added here. Approve only " +
+			"to keep these events as evidence of the fork; decline to import nothing."
+	} else {
+		body += "\n\nAfter the import: " + imp.state() + "."
+	}
+	if err := e.Approve(ctx, title, body); err != nil {
 		return err
 	}
-	err = as.Update(ctx, "owner key events imported", func(tx *authstore.Tx) error {
-		for _, r := range rows {
+	detail := "owner key events imported"
+	if len(fork) > 0 {
+		detail = "owner key events imported (a fork, as evidence)"
+	}
+	err = as.Update(ctx, detail, func(tx *authstore.Tx) error {
+		// The check above holds only for the events it was made with.
+		now := heldEvents(tx.Before, owner)
+		if tx.Before.Owner() != owner || !slices.EqualFunc(now, imp.held, func(a, b authstore.KeyEvent) bool {
+			return a.ID == b.ID && bytes.Equal(a.Bytes, b.Bytes)
+		}) {
+			return errKELChanged
+		}
+		for _, r := range imp.add {
 			if err := tx.PutKeyEvent(r); err != nil {
 				return err
 			}
@@ -503,16 +530,32 @@ func (e *Env) OwnerKELImport(ctx context.Context, args []string) error {
 	if err != nil {
 		return explainTamper(err)
 	}
-	e.printf("Imported %d key events of %s (verdict %s).\n", len(rows), owner, res.Verdict)
-	e.printf("Current event: %s, sequence %d", *report.Tip, derefInt(report.Sequence))
-	if report.Terminal != nil && *report.Terminal {
+	verdict := imp.res.Verdict
+	if code := resultCode(imp.res); code != "" {
+		verdict += ", " + code
+	}
+	e.printf("Imported %s of %s (verdict %s).\n", plural(len(imp.add), "key event", "key events"), owner, verdict)
+	e.printKELState(imp)
+	return nil
+}
+
+// printKELState prints the owner's key state after an import.
+func (e *Env) printKELState(imp *kelImport) {
+	r := imp.report
+	if r.Fork != nil {
+		e.printf("The key events fork at sequence %d: keys introduced at the fork or after it do not count, and no key "+
+			"is current.\n", *r.Fork)
+		e.printf("Last event before the fork: %s, sequence %d", *r.Tip, derefInt(r.Sequence))
+	} else {
+		e.printf("Current event: %s, sequence %d", *r.Tip, derefInt(r.Sequence))
+	}
+	if r.Terminal != nil && *r.Terminal {
 		e.printf(", ABANDONED (terminal)")
 	}
-	if len(report.Compromised) > 0 {
-		e.printf(", keys declared compromised: %s", strings.Join(report.Compromised, ", "))
+	if len(r.Compromised) > 0 {
+		e.printf(", keys declared compromised: %s", strings.Join(r.Compromised, ", "))
 	}
 	e.println()
-	return nil
 }
 
 func deref(s *string) string {

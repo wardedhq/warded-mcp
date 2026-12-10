@@ -303,6 +303,23 @@ warded status add FILE
   and add them with `warded status add FILE`.
 - `agent revoke` still disables the agent here and deletes its key at
   once, then prints the identifiers to revoke with your own tool.
+- For a `did:warded` owner, `owner kel import FILE` adds key events from
+  a key event log: they decide which of its keys count. The file's events
+  are checked together with those already held, and only the new ones are
+  stored, after approval in a system dialog that shows the resulting
+  sequence and current key. The file need not repeat the events already
+  held. It is refused, and nothing is stored, when the events are not
+  valid together, when one is missing ("import the missing events
+  first"), when this version cannot read one ("upgrade warded"), or when
+  there would be more than 256.
+- A **fork** (two rotations signed from the same state: someone holds
+  enough recovery codes of an earlier state) is shown in full, branch by
+  branch, with the keys each declares compromised. It is stored only if
+  you approve it, as evidence that every check then sees: keys introduced
+  at the fork or after it no longer count, and no key of the identity is
+  current, so no new permission or status of it can be added. No rule
+  picks a branch: start a new identity and pin it with
+  `warded owner init --did DID --replace`.
 
 ## warded status
 

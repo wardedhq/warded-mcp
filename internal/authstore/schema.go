@@ -116,11 +116,11 @@ func Enabled(ctx context.Context, db *sql.DB) (bool, error) {
 }
 
 // ResetInfo returns the agent names, sorted, and whether the owner's key is
-// on this computer (owner_mode key), WITHOUT verifying the MACs: only
-// `warded reset` uses it, to find this install's agent keys (named after
-// its data directory), which it deletes anyway, and to say whether the
-// owner identity is kept. It returns nothing when the install never
-// turned per-agent permissions on.
+// on this computer (LocalOwner: owner_mode key or warded), WITHOUT
+// verifying the MACs: only `warded reset` uses it, to find this install's
+// agent keys (named after its data directory), which it deletes anyway,
+// and to say whether the owner identity is kept. It returns nothing when
+// the install never turned per-agent permissions on.
 func ResetInfo(ctx context.Context, db *sql.DB) (agents []string, localOwner bool, err error) {
 	if ok, err := Enabled(ctx, db); err != nil || !ok {
 		return nil, false, err
@@ -145,5 +145,5 @@ func ResetInfo(ctx context.Context, db *sql.DB) (agents []string, localOwner boo
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, false, fmt.Errorf("authstore: read owner mode: %w", err)
 	}
-	return agents, string(mode) == OwnerModeKey, nil
+	return agents, LocalOwner(string(mode)), nil
 }

@@ -790,6 +790,156 @@ func TestDIDWardedOwner(t *testing.T) {
 	h.must(cmdAgent, []string{"enroll", "bob", write("new.json", authority.SignDelegation(d.Value(), op2))})
 }
 
+// TestOwnerKeyEventsAboveLimit: with more key events held for a did:warded
+// owner than CheckLink takes (257 > keylog.MaxEvents), agent enroll and
+// status add refuse, with no dialog and nothing stored, whatever key
+// signed. The newest event declares the previous key compromised and has
+// the greatest id: the first 256 events by id, which earlier versions
+// checked against, leave it out, and the compromised key passed as
+// current.
+func TestOwnerKeyEventsAboveLimit(t *testing.T) {
+	h := newAuthHarness(t)
+	didOf := func(k ed25519.PrivateKey) string { return identity.EncodeDIDKey(k.Public().(ed25519.PublicKey)) }
+	key := func(kind byte, i int) ed25519.PrivateKey {
+		seed := make([]byte, ed25519.SeedSize)
+		seed[0], seed[1], seed[2] = kind, byte(i>>8), byte(i)
+		return ed25519.NewKeyFromSeed(seed)
+	}
+	op := func(i int) ed25519.PrivateKey { return key(0x51, i) }  // the op key of event i
+	rot := func(i int) ed25519.PrivateKey { return key(0x52, i) } // the rotation key event i commits to
+	nonce := func(i, try int) []byte {
+		n := make([]byte, keylog.MinNonce)
+		n[0], n[1], n[2], n[3] = byte(i>>8), byte(i), byte(try>>8), byte(try)
+		return n
+	}
+	dir := t.TempDir()
+	write := func(name string, v canonical.Value) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, canonical.Encode(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	// Events 0 to 255: an inception and 255 rotations.
+	inc := keylog.Event{Kind: keylog.KindInception, Nonce: nonce(0, 0), Key: didOf(op(0))}
+	inc.Next = keylog.Commit(inc.Nonce, 1, didOf(rot(0)))
+	x := keylog.Identity(inc.Value())
+	envs := []canonical.Value{keylog.Sign(inc.Value(), op(0))}
+	prev := inc.Value()
+	ids := []string{keylog.EventID(prev)}
+	const last = keylog.MaxEvents // the sequence of the 257th event
+	for i := 1; i < last; i++ {
+		ev := keylog.Event{Kind: keylog.KindRotation, Identity: x, Sequence: int64(i), Prev: keylog.EventID(prev),
+			Nonce: nonce(i, 0), Key: didOf(op(i))}
+		ev.Next = keylog.Commit(ev.Nonce, 1, didOf(rot(i)))
+		envs = append(envs, keylog.Sign(ev.Value(), rot(i-1), op(i)))
+		prev = ev.Value()
+		ids = append(ids, keylog.EventID(prev))
+	}
+	// Event 256 declares op(255) compromised. Its nonce is chosen so that
+	// its id is greater than those of the 256 others.
+	maxID := slices.Max(ids)
+	var newest canonical.Value
+	found := false
+	for try := 0; try < 1<<16 && !found; try++ {
+		ev := keylog.Event{Kind: keylog.KindRotation, Identity: x, Sequence: last, Prev: keylog.EventID(prev),
+			Nonce: nonce(last, try), Key: didOf(op(last)), Compromised: []string{didOf(op(last - 1))}}
+		ev.Next = keylog.Commit(ev.Nonce, 1, didOf(rot(last)))
+		if found = keylog.EventID(ev.Value()) > maxID; found {
+			newest = keylog.Sign(ev.Value(), rot(last-1), op(last))
+		}
+	}
+	if !found {
+		t.Fatal("no nonce gives the newest event the greatest id")
+	}
+	// All 257 events show op(255) compromised. The 256 others, which are
+	// the first 256 by id, show it current.
+	unsealed := func() string { return "" }
+	for _, tc := range []struct {
+		events []canonical.Value
+		want   keylog.Judgement
+	}{
+		{append(slices.Clone(envs), newest), keylog.Judgement{Code: keylog.EKeyCompromised}},
+		{envs, keylog.Judgement{Basis: keylog.BasisCurrent}},
+	} {
+		st := keylog.Check(tc.events)
+		if st.Code != "" || st.HasGap() || st.HasFork() {
+			t.Fatalf("%d events: code %q, gap %v, fork %v", len(tc.events), st.Code, st.HasGap(), st.HasFork())
+		}
+		if j := st.KeyState(x, didOf(op(last-1)), unsealed); j != tc.want {
+			t.Fatalf("%d events: op(255) judged %+v, want %+v", len(tc.events), j, tc.want)
+		}
+	}
+
+	h.must(cmdOwner, []string{"init", "--did", x})
+	r := h.must(cmdOwner, []string{"kel", "import", write("kel.json", keylog.Log(envs...))})
+	wantIn(t, r.out, "Imported 256 key events of "+x+" (verdict VALID).", "sequence 255")
+	h.must(cmdAgent, []string{"add", "bob"})
+	bob, _ := h.snapshot().Agent("bob")
+	ts := ownerkey.Timestamp
+	perm := func(n byte) authority.Delegation {
+		return authority.Delegation{Issuer: x, Audience: bob.DID, Nonce: bytes.Repeat([]byte{n}, 16),
+			Actions: []string{profile.ActionSend}, Servers: []string{h.gatewayDID()}, Resources: []string{"wa:" + alice},
+			NotBefore: ts(t0), NotAfter: ts(t0.Add(time.Hour)), Check: authority.CheckStatus, MaxAge: 3600}
+	}
+	// 256 events: op(255) is current.
+	d := perm(1)
+	h.must(cmdAgent, []string{"enroll", "bob", write("d.json", authority.SignDelegation(d.Value(), op(last-1)))})
+	id := authority.DelegationID(d.Value())
+	st := authority.Status{Issuer: x, IssuedAt: ts(t0), Active: []string{id}, Revoked: []string{}}
+	h.must(cmdStatus, []string{"add", write("st.json", authority.SignStatus(st.Value(), op(last-1)))})
+
+	// Event 256 is added to the store (a later import, or an agreement
+	// bundle, may carry it).
+	c, _ := h.cli()
+	e, err := c.openEnv(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	as, err := authstore.New(e.st, e.audit, e.master)
+	if err != nil {
+		e.close()
+		t.Fatal(err)
+	}
+	p, _ := newest.Get("payload")
+	newestID := keylog.EventID(p)
+	err = as.Update(context.Background(), "test: newest key event", func(tx *authstore.Tx) error {
+		return tx.PutKeyEvent(authstore.KeyEvent{ID: newestID, Identity: x, Bytes: canonical.Encode(newest)})
+	})
+	e.close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := h.snapshot()
+	if n := len(snap.KeyEvents); n != last+1 || snap.KeyEvents[n-1].ID != newestID {
+		t.Fatalf("%d key events held; want 257, the newest last by id", n)
+	}
+
+	h.setClock(t0.Add(time.Minute))
+	const refused = "your owner identity has 257 key events, more than 256: this version cannot check permissions against them"
+	for i, signer := range []ed25519.PrivateKey{op(last - 1), op(last)} {
+		d2 := perm(byte(2 + i))
+		r = h.run(cmdAgent, []string{"enroll", "bob", write("enroll.json", authority.SignDelegation(d2.Value(), signer))})
+		if r.err == nil || r.err.Error() != refused+"; nothing was enrolled" || len(r.dialogs) != 0 {
+			t.Errorf("enroll signed by op(%d): %v (%d dialogs)", last-1+i, r.err, len(r.dialogs))
+		}
+		if _, ok := h.snapshot().Delegation(authority.DelegationID(d2.Value())); ok {
+			t.Errorf("enroll signed by op(%d): the permission was stored", last-1+i)
+		}
+		st2 := authority.Status{Issuer: x, IssuedAt: ts(t0.Add(time.Duration(i+1) * time.Second)), Active: []string{id},
+			Revoked: []string{}}
+		r = h.run(cmdStatus, []string{"add", write("status.json", authority.SignStatus(st2.Value(), signer))})
+		if r.err == nil || r.err.Error() != refused+"; nothing was added" || r.codes != 0 {
+			t.Errorf("status signed by op(%d): %v (%d codes)", last-1+i, r.err, r.codes)
+		}
+		stID := authority.StatusID(st2.Value())
+		if slices.ContainsFunc(h.snapshot().Statuses, func(s authstore.Status) bool { return s.ID == stID }) {
+			t.Errorf("status signed by op(%d): the status was stored", last-1+i)
+		}
+	}
+}
+
 // TestOwnerInitAndReplace covers owner init in local mode and --replace.
 func TestOwnerInitAndReplace(t *testing.T) {
 	h := newAuthHarness(t)

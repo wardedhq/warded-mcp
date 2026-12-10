@@ -37,10 +37,25 @@ func readEnvelope(path string) ([]byte, error) {
 	return b, nil
 }
 
-// heldFor returns the held statuses of the owner and the held key events,
-// as CheckLink takes them (at most 32 statuses: the newest).
-func heldFor(snap *authstore.Snapshot) (statuses, events [][]byte) {
+// heldFor returns the held statuses of the owner (at most 32: the newest)
+// and every key event held for the owner, as CheckLink takes them: the
+// owner's keys are judged against all the key events held (RFC-0007
+// §11.1). Above keylog.MaxEvents events, the most CheckLink takes, it
+// returns an error, never a subset: a subset can leave out the newest
+// rotation or compromise declaration, and the key that event retires
+// would then pass as current.
+func heldFor(snap *authstore.Snapshot) (statuses, events [][]byte, err error) {
 	owner := snap.Owner()
+	n := 0
+	for _, k := range snap.KeyEvents {
+		if k.Identity == owner {
+			n++
+		}
+	}
+	if n > keylog.MaxEvents {
+		return nil, nil, fmt.Errorf("your owner identity has %d key events, more than %d: this version cannot check "+
+			"permissions against them", n, keylog.MaxEvents)
+	}
 	var own []authstore.Status
 	for _, s := range snap.Statuses {
 		if s.Issuer == owner {
@@ -55,11 +70,11 @@ func heldFor(snap *authstore.Snapshot) (statuses, events [][]byte) {
 		statuses = append(statuses, s.Bytes)
 	}
 	for _, k := range snap.KeyEvents {
-		if k.Identity == owner && len(events) < keylog.MaxEvents {
+		if k.Identity == owner {
 			events = append(events, k.Bytes)
 		}
 	}
-	return statuses, events
+	return statuses, events, nil
 }
 
 // sigKey returns the key that signed an envelope ("" if none).
@@ -167,7 +182,10 @@ func (e *Env) AgentEnroll(ctx context.Context, args []string) error {
 			}
 		}
 	}
-	statuses, events := heldFor(snap)
+	statuses, events, err := heldFor(snap)
+	if err != nil {
+		return fmt.Errorf("%w; nothing was enrolled", err)
+	}
 	res, err := verifier.CheckLink(raw, statuses, events, ownerkey.Timestamp(now))
 	if err != nil {
 		return err
@@ -342,7 +360,10 @@ func (e *Env) StatusAdd(ctx context.Context, args []string) error {
 		return errors.New("the status lists are invalid")
 	}
 	id := authority.StatusID(p)
-	statuses, events := heldFor(snap)
+	statuses, events, err := heldFor(snap)
+	if err != nil {
+		return fmt.Errorf("%w; nothing was added", err)
+	}
 	statuses = append([][]byte{raw}, statuses...)
 	if len(statuses) > 32 {
 		statuses = statuses[:32]

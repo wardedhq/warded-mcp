@@ -191,6 +191,9 @@ func (e *Env) rebuildArgs(ctx context.Context, d authstore.Decision, bundle []by
 	if strMember(payload, "action") == profile.ActionSend {
 		salt, err := authstore.Salt(ctx, e.Store.DB, d.RequestID)
 		if errors.Is(err, sql.ErrNoRows) {
+			if r, perr := evidence.ParseRecord(d.Record); perr == nil && r.Mode == evidence.ModePreview {
+				return canonical.Value{}, errors.New("preview mode keeps no salt for a message")
+			}
 			return canonical.Value{}, errors.New("its salt is no longer stored")
 		} else if err != nil {
 			return canonical.Value{}, err
@@ -326,8 +329,13 @@ func EvidenceVerify(out io.Writer, loc *time.Location, args []string) (int, erro
 		if r.GatewayCode != "" && r.GatewayCode != r.Error {
 			verdict = strings.TrimSpace(verdict + " " + r.GatewayCode)
 		}
-		state := "reproduced"
+		state, outcome := "reproduced", r.Outcome
+		if r.Mode == evidence.ModePreview && !c.Inconsistent {
+			outcome = r.PreviewText() // its decision was not enforced
+		}
 		switch {
+		case c.Inconsistent:
+			state = "INCONSISTENT: " + strings.Join(c.Problems, "; ")
 		case !c.Reproduced():
 			state = "NOT REPRODUCED: " + strings.Join(c.Problems, "; ")
 		case c.Result == nil:
@@ -345,7 +353,7 @@ func EvidenceVerify(out io.Writer, loc *time.Location, args []string) (int, erro
 			continue
 		}
 		p("%s  %-12s  %-15s  %-28s  %-9s  %s\n", r.At.In(loc).Format("15:04:05"), name(r.Agent), r.Tool,
-			strings.TrimSpace(verdict), r.Outcome, state)
+			strings.TrimSpace(verdict), outcome, state)
 	}
 	if len(statuses) > 0 {
 		p("\nWith the added statuses (%s):\n", evidence.RetroLabel)
@@ -391,7 +399,21 @@ func EvidenceVerify(out io.Writer, loc *time.Location, args []string) (int, erro
 	code := rep.ExitCode()
 	switch code {
 	case evidence.ExitNotReproduced:
-		p("Something was not reproduced: see above.\n")
+		inconsistent, other := false, false
+		for _, c := range rep.Checks {
+			switch {
+			case c.Inconsistent:
+				inconsistent = true
+			case !c.Reproduced() || (c.Args != nil && !*c.Args):
+				other = true
+			}
+		}
+		if other || !inconsistent {
+			p("Something was not reproduced: see above.\n")
+		}
+		if inconsistent {
+			p("A record's mode and outcome contradict each other: see above.\n")
+		}
 	case evidence.ExitPinnedMismatch:
 		p("An executed request was authorized by another owner or for another gateway than the one compared with.\n")
 	}

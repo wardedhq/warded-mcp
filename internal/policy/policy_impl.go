@@ -167,9 +167,9 @@ func (p Policy) validate() error {
 	if a := p.Authority; a != nil {
 		for _, m := range []AuthorityMode{a.Send, a.Read} {
 			switch m {
-			case "", AuthorityOff, AuthorityRequire:
+			case "", AuthorityOff, AuthorityPreview, AuthorityRequire:
 			default:
-				return fmt.Errorf("policy: invalid per-agent permission mode %q (want off or require)", string(m))
+				return fmt.Errorf("policy: invalid per-agent permission mode %q (want off, preview or require)", string(m))
 			}
 		}
 	}

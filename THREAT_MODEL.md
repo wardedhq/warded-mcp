@@ -285,6 +285,19 @@ Cases:
   model cannot be talked into widening its own permissions, and no tool
   touches them. A refusal before any prompt asks no human and does not
   count as a declined message.
+- **Preview weakening `require`.** Preview mode checks calls and refuses
+  nothing. Leaving `require` for it needs approval in a system dialog, as
+  leaving it for `off` does. `require` never decides with a preview
+  check: a send that arrived under preview and meets `require` once its
+  turn comes is refused `E_REQ_MISSING`. What preview writes can only narrow
+  `require`: a request preview checked as allowed is used up, so
+  presented under `require` it is refused `E_REQ_REPLAY`. A build without
+  preview refuses a policy that holds it, and so refuses every call
+  rather than read it as `off` or `require`.
+- **A model probing its permissions through preview.** In preview mode,
+  what the AI app sees is exactly what it sees in `off`: results,
+  `isError`, `_meta`, the tool list, the instructions and the timing of
+  refusals. Decisions are only in `warded status` and in the evidence.
 
 ## What warded does NOT defend against
 

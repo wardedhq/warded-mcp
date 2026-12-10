@@ -57,22 +57,67 @@ international format, or by the exact name of a chat in your local store.
 ```sh
 warded policy authority send require   # check every send_message
 warded policy authority read require   # check list_chats, get_messages, search_messages
+warded policy authority send preview   # check and record every send_message, refuse nothing
 warded policy authority send off
 warded policy authority read off
 ```
 
 - `off` (the default): no per-agent check; any AI app started with
   `warded serve` works as before.
+- `preview`: every checked call is checked exactly as `require` would
+  check it, and the decision is recorded, but nothing is refused: the call
+  runs as in `off`. See [Preview](#preview).
 - `require`: every checked call must carry a request signed by an enrolled
   agent, under a permission you signed. Anything else is refused before
   any dialog. An AI app started with plain `warded serve` gets
   `E_REQ_MISSING`.
 
-Turning a check on (`off` to `require`) narrows what AI apps can do: it
-asks for a code typed in the terminal. Turning it off widens it: it must
-be approved in a system dialog. The modes are part of the signed policy,
-so putting back an older policy is detected like any other policy change.
-`warded policy show` prints them only once one of them is on.
+Leaving `require` (for `off` or for `preview`) widens what AI apps can
+do: it must be approved in a system dialog. Every other change asks for a
+code typed in the terminal: turning `require` on narrows what AI apps can
+do, and `preview` refuses nothing before or after the change, which the
+audit log records. `preview` to `require` is the same step as `off` to
+`require`, with the same warning when no agent holds a permission; it
+first prints what preview saw in the last 24 hours. The modes are part of
+the signed policy, so putting back an older policy is detected like any
+other policy change. `warded policy show` prints them only once one of
+them is not `off`.
+
+### Preview
+
+Preview shows what `require` would refuse, before you turn it on:
+
+```sh
+warded policy authority send preview
+warded policy authority read preview
+warded status        # Preview (last 24 h): 41 calls checked, at least 3 would have been refused: …
+```
+
+- Each checked call is checked once, where `require` checks it: a read
+  when it arrives, a send after it waits for its turn (only its first
+  presentation, not the retry that carries your answer), with the
+  recipient rule (the chat the message would reach must be one the
+  permission lists) and the lifetime rule (a request about to expire is
+  never shown to you) of `require`.
+- The AI app sees exactly what it sees in `off`: the same results, no
+  decision in `_meta`, no per-agent refusal, the same instructions. A
+  model gets no answer about the limits of its permissions. The message
+  dialog is the `off` one.
+- Each check is a decision record with mode `preview` and outcome
+  `observed` ([EVIDENCE.md](EVIDENCE.md)). A call that `require` would
+  have refused also writes an `authority.preview` audit entry, not an
+  `authority.denied` one: at most 30 a minute per agent, then one count.
+- A request checked as allowed is used up, as in `require`: presented
+  again, it is recorded `E_REQ_REPLAY` (the call still runs), and
+  presented later under `require` it is refused `E_REQ_REPLAY`. Switching
+  modes never lets one request run twice.
+- If preview cannot check or record a call, the call still runs as in
+  `off`: the error goes to the log of `warded serve`, and `warded status`
+  counts the calls preview could not check.
+- Preview does not report the refusals that `require` makes after you
+  approved a message (`NOT SENT`), retries, or how `require` narrows
+  `list_chats` and `search_messages` to the chats of the permission
+  ([profile.md](profile.md#preview)).
 
 If the checks are on but warded cannot read its permission data (for
 example after tampering), every checked call is refused
@@ -329,12 +374,31 @@ permissions end, the next renewal due, and warnings (an identifier that
 appeared for a granted contact, refused calls in the last hour). These
 lines may name `warded` commands: they are for you, not for the model.
 
+In preview mode, it also sums up the last 24 hours of the kinds in
+preview:
+
+```
+Per-agent permissions: sends preview (nothing is refused), reads off
+Preview (last 24 h): 41 calls checked, at least 3 would have been refused: E_REQ_MISSING ×2 (an AI app without an agent key — start it with `warded agent run NAME`), E_SCOPE ×1 (assistant); latest 10:02.
+```
+
+The counts are lower bounds when more than 30 calls a minute would have
+been refused. A warning says how many calls preview could not check.
+Calls that preview says would have been refused are not counted as
+refused calls: they all ran.
+
 ## Reset and downgrade
 
 - The first per-agent command upgrades the database to schema version 3.
   Older warded builds then refuse to open it ("database schema version 3
   is newer than this build supports (2)"). Turning the checks off again
   does not downgrade it. **Downgrading is not supported.**
+- A build without preview refuses a policy that holds `preview` ("invalid
+  per-agent permission mode"): it never reads it as `off` or as
+  `require`, and it refuses every tool call. It also reports the audit log
+  as tampered once preview has written an `authority.preview` entry, and
+  then serves read-only, even after preview is turned off. Both fail
+  closed.
 - `warded reset` deletes the database, the master key and the agents' keys.
   It keeps the owner key, so that a later `owner init` (or `agent add`)
   offers to reuse it and the permissions it revoked stay revoked.

@@ -5,6 +5,7 @@ package audit
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // TestAuthorityKinds checks that the per-agent permission kinds are
@@ -13,7 +14,7 @@ import (
 func TestAuthorityKinds(t *testing.T) {
 	l, st, _ := newTestLog(t)
 	ctx := context.Background()
-	for _, k := range []string{KindAgentAdded, KindAuthorityDenied, KindAgentRevoked} {
+	for _, k := range []string{KindAgentAdded, KindAuthorityDenied, KindAgentRevoked, KindAuthorityPreview} {
 		if _, err := l.Append(ctx, k, "agent=assistant"); err != nil {
 			t.Fatalf("Append(%s): %v", k, err)
 		}
@@ -35,7 +36,10 @@ func TestAuthorityKinds(t *testing.T) {
 	if err := l.Verify(ctx); err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
-	for _, bad := range []string{"authority.whatever", "agent.deleted", "agent"} {
+	if n, err := l.CountSince(ctx, KindAuthorityPreview, time.Time{}); err != nil || n != 1 {
+		t.Fatalf("CountSince(%s) = %d, %v", KindAuthorityPreview, n, err)
+	}
+	for _, bad := range []string{"authority.whatever", "authority.previewed", "agent.deleted", "agent"} {
 		if _, err := l.Append(ctx, bad, ""); err == nil {
 			t.Errorf("unknown kind %q accepted", bad)
 		}

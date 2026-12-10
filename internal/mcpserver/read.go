@@ -255,6 +255,11 @@ func (h *handlers) listChats(ctx context.Context, req *mcp.CallToolRequest, in L
 			return res, ListChatsOut{}, nil
 		}
 	}
+	// Preview mode: the same check, recorded only; the call goes on as in
+	// off mode.
+	if p.ReadMode() == policy.AuthorityPreview {
+		h.observe(ctx, req, gate.Call{Tool: profile.ToolListChats, Phase: gate.PhaseFirst})
+	}
 	limit := clampLimit(in.Limit, defaultChatLimit, maxChatLimit)
 	var chats []store.Chat
 	if p.ReadAll && d == nil {
@@ -329,6 +334,10 @@ func (h *handlers) getMessages(ctx context.Context, req *mcp.CallToolRequest, in
 			return h.refuse(ctx, d), GetMessagesOut{}, nil
 		}
 	}
+	// Preview mode: the same check, recorded only.
+	if p.ReadMode() == policy.AuthorityPreview {
+		h.observe(ctx, req, gate.Call{Tool: profile.ToolGetMessages, Chat: jid, Phase: gate.PhaseFirst})
+	}
 	if !p.CanRead(jid) {
 		return withDecision(notReadable(jid), d), GetMessagesOut{}, nil
 	}
@@ -401,6 +410,10 @@ func (h *handlers) searchMessages(ctx context.Context, req *mcp.CallToolRequest,
 		if d = h.gateCheck(ctx, req, gate.Call{Tool: profile.ToolSearchMessages, Chat: jid, Phase: gate.PhaseFirst}); !d.OK() {
 			return h.refuse(ctx, d), SearchMessagesOut{}, nil
 		}
+	}
+	// Preview mode: the same check, recorded only.
+	if p.ReadMode() == policy.AuthorityPreview {
+		h.observe(ctx, req, gate.Call{Tool: profile.ToolSearchMessages, Chat: jid, Phase: gate.PhaseFirst})
 	}
 	var scope []string
 	switch {

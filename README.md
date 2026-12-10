@@ -251,11 +251,17 @@ claude mcp add warded -- warded agent run assistant            # instead of `war
 ```
 
 `agent grant` offers to turn the checks on, and
-`warded policy authority send|read require|off` does it explicitly. Once
+`warded policy authority send|read off|preview|require` does it explicitly. Once
 they are on, every checked call must carry a request signed by an enrolled
 agent, and an AI app still started with `warded serve` is refused. `warded agent run NAME` is a small
 relay: it starts `warded serve`, signs each tool call with the agent's key
 and passes the rest through unchanged.
+
+To see what the checks would refuse before turning them on, use
+`preview`: every call is checked and recorded as `require` would check it,
+nothing is refused, and the AI app sees exactly what it sees with the
+checks off. `warded status` sums up what would have been refused
+([preview](docs/authority.md#preview)).
 
 > An agent is a key: any program running as the same user can act within that agent's grants. Warded gives each agent least authority, expiry and revocation, not isolation from other software of the same user.
 
@@ -281,7 +287,9 @@ Limits:
   version; see [recovery](docs/authority.md#recovery).
 - **No downgrade.** The first per-agent command upgrades the database
   schema (to version 3). Older warded builds then refuse to open it, and
-  turning the checks off again does not undo the upgrade.
+  turning the checks off again does not undo the upgrade. Builds without
+  preview refuse a policy that holds `preview`, and report the audit log
+  as tampered once preview has written to it.
 
 MCP OAuth and Warded grants answer different questions:
 

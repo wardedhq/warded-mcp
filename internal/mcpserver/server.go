@@ -57,7 +57,7 @@ func newServer(ctx context.Context, d Deps) (*mcp.Server, error) {
 	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "warded", Title: "warded (WhatsApp)", Version: d.Version},
 		&mcp.ServerOptions{Instructions: instructions + requireInstructions(p)})
-	h := &handlers{d: d, pending: newPendingStore(), sendMu: make(chanMutex, 1)}
+	h := &handlers{d: d, pending: newPendingStore(), sendMu: make(chanMutex, 1), unchecks: &uncheckedCounter{}}
 	h.register(srv, p.WriteEnabled)
 	return srv, nil
 }
@@ -67,6 +67,8 @@ type handlers struct {
 	d       Deps
 	pending *pendingStore
 	sendMu  chanMutex
+	// unchecks counts the calls preview mode could not check.
+	unchecks *uncheckedCounter
 }
 
 func (h *handlers) register(srv *mcp.Server, writeEnabled bool) {

@@ -84,9 +84,11 @@ jobs:
     # be a required check.
     runs-on: ubuntu-latest
     env:
-      # The commit of github.com/wardedhq/warded/protocol in go.mod; update
-      # both together (the first step checks that they match).
-      WARDED_COMMIT: a8f89c249cf2c66172fdd08404e19980b5683b787d178e57c59f26e4893b9657
+      # The commit of wardedhq/warded whose protocol module go.mod pins, in
+      # full; update both together (the first step checks that they match).
+      # go.mod pins either the pseudo-version of this commit or, once it is
+      # released, the version vX.Y.Z whose tag protocol/vX.Y.Z names it.
+      WARDED_COMMIT: d1d0362998d9548096518f428fe6f23a3097e40cad590023310af195ef2370d6
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,11 +109,23 @@ jobs:
       - name: The checkout is the commit go.mod pins
         run: |
           pin="$(go list -m -f '{{.Version}}' github.com/wardedhq/warded/protocol)"
-          short="$(printf '%.12s' "$WARDED_COMMIT")"
-          case "$pin" in
-            *-"$short") ;;
-            *) echo "go.mod pins $pin, the job checks out $WARDED_COMMIT"; exit 1 ;;
-          esac
+          if printf '%s\n' "$pin" | grep -Eq '[.-][0-9]{14}-[0-9a-f]{12}$'; then
+            # A pseudo-version ends with the first 12 hex digits of its commit.
+            short="$(printf '%.12s' "$WARDED_COMMIT")"
+            case "$pin" in
+              *-"$short") ;;
+              *) echo "go.mod pins $pin, the job checks out $WARDED_COMMIT"; exit 1 ;;
+            esac
+          else
+            # The version vX.Y.Z of a module in protocol/ is the tag
+            # protocol/vX.Y.Z of the repository: it must name the commit.
+            git -C .warded fetch --quiet --depth=1 origin "+refs/tags/protocol/$pin:refs/tags/protocol/$pin"
+            tagged="$(git -C .warded rev-parse "refs/tags/protocol/$pin^{commit}")"
+            if [ "$tagged" != "$WARDED_COMMIT" ]; then
+              echo "go.mod pins $pin, whose tag protocol/$pin names $tagged; the job checks out $WARDED_COMMIT"
+              exit 1
+            fi
+          fi
       - name: Demo and cross-check (Go and TypeScript verifiers)
         env:
           WARDED_REPO: ${{ github.workspace }}/.warded

@@ -40,6 +40,24 @@ type Draft struct {
 	// chosen by the contact (push or business name) or the group, and the
 	// summary labels it as unverified.
 	NameFromAddressBook bool
+	// Authority is set when per-agent permissions gate the send: the
+	// trusted lines on which agent asks and under which permission, shown
+	// first. Nil (off mode) shows nothing more than before.
+	Authority *Authority
+}
+
+// Authority describes, for a send gated by per-agent permissions, which
+// agent asks and under which permission. warded writes it from the
+// verified request and the permissions the user enrolled, never from the
+// agent's text.
+type Authority struct {
+	Agent string    // the enrolled agent's name
+	Until time.Time // the end of the agent's permission
+	// Agreement and With are the title and the counterparty of the
+	// agreement the permission is bound to ("" when unbound).
+	Agreement, With string
+	Expires         time.Time // when the signed request expires
+	Now             time.Time // when the draft was made
 }
 
 // ConfirmedDraft is a Draft a human approved. Its fields are unexported and

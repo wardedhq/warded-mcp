@@ -75,6 +75,48 @@ jobs:
         with:
           version: v2.15.0
 
+  demo:
+    name: Offline demo and verifier cross-check
+    # The demo's transcript is also checked by `go test` (internal/demo).
+    # This job re-verifies the files the demo writes with the Go reference
+    # verifier and with the TypeScript one, from wardedhq/warded at the
+    # commit go.mod pins. It needs that repository, so it is not meant to
+    # be a required check.
+    runs-on: ubuntu-latest
+    env:
+      # The commit of github.com/wardedhq/warded/protocol in go.mod; update
+      # both together (the first step checks that they match).
+      WARDED_COMMIT: a8f89c249cf2c66172fdd08404e19980b5683b787d178e57c59f26e4893b9657
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: wardedhq/warded
+          ref: ${{ env.WARDED_COMMIT }}
+          # A dot directory: the go command ignores it in ./... patterns.
+          path: .warded
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: The checkout is the commit go.mod pins
+        run: |
+          pin="$(go list -m -f '{{.Version}}' github.com/wardedhq/warded/protocol)"
+          short="$(printf '%.12s' "$WARDED_COMMIT")"
+          case "$pin" in
+            *-"$short") ;;
+            *) echo "go.mod pins $pin, the job checks out $WARDED_COMMIT"; exit 1 ;;
+          esac
+      - name: Demo and cross-check (Go and TypeScript verifiers)
+        env:
+          WARDED_REPO: ${{ github.workspace }}/.warded
+        run: scripts/demo-crosscheck.sh
+
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
     runs-on: ubuntu-latest
@@ -95,7 +137,9 @@ jobs:
         with:
           go-version-file: go.mod
       - name: go build
-        run: go build -trimpath -o "${RUNNER_TEMP}/warded-${GOOS}-${GOARCH}" ./cmd/warded
+        run: |
+          go build -trimpath -o "${RUNNER_TEMP}/warded-${GOOS}-${GOARCH}" ./cmd/warded
+          go build -trimpath -o "${RUNNER_TEMP}/warded-demo-${GOOS}-${GOARCH}" ./cmd/warded-demo
 
   build-darwin:
     name: Build darwin/${{ matrix.goarch }} (cgo)

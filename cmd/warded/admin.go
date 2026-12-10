@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -15,7 +16,10 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/wardedhq/warded-mcp/internal/agentkey"
 	"github.com/wardedhq/warded-mcp/internal/audit"
+	"github.com/wardedhq/warded-mcp/internal/authcli"
+	"github.com/wardedhq/warded-mcp/internal/authstore"
 	"github.com/wardedhq/warded-mcp/internal/keystore"
 	"github.com/wardedhq/warded-mcp/internal/lock"
 	"github.com/wardedhq/warded-mcp/internal/logx"
@@ -122,8 +126,11 @@ func access(p policy.Policy, jid string) string {
 }
 
 func cmdStatus(ctx context.Context, c *cli, args []string) error {
+	if len(args) > 0 && args[0] == "add" {
+		return cmdStatusAdd(ctx, c, args[1:])
+	}
 	if len(args) != 0 {
-		return usagef("status takes no arguments")
+		return usagef("status takes no arguments (or: status add FILE)")
 	}
 	p, err := resolvePaths()
 	if err != nil {
@@ -189,6 +196,8 @@ func cmdStatus(ctx context.Context, c *cli, args []string) error {
 		return nil
 	}
 	fmt.Fprintf(w, "policy:         %s\n", policySummary(pol))
+	// Per-agent permissions: printed only once turned on.
+	c.authEnv(e).StatusLines(ctx, w, pol)
 	return nil
 }
 
@@ -299,8 +308,12 @@ func cmdLogout(ctx context.Context, c *cli, args []string) error {
 }
 
 func cmdReset(ctx context.Context, c *cli, args []string) error {
-	if len(args) != 0 {
-		return usagef("reset takes no arguments")
+	forgetOwner := false
+	switch {
+	case len(args) == 1 && args[0] == "--forget-owner":
+		forgetOwner = true
+	case len(args) != 0:
+		return usagef("reset takes no arguments (or: reset --forget-owner)")
 	}
 	if err := c.requireTerminal(); err != nil {
 		return err
@@ -335,6 +348,7 @@ func cmdReset(ctx context.Context, c *cli, args []string) error {
 		fmt.Fprintf(c.out, "  %s\n", f)
 	}
 	fmt.Fprintf(c.out, "  the master key of this data directory in %s\n", ks.Backend())
+	agents, agentsUsed, keptOwner := c.resetAuthority(ctx, p, forgetOwner)
 	fmt.Fprintln(c.out, "It does not unlink the device on your phone: remove it in WhatsApp > Linked devices,")
 	fmt.Fprintln(c.out, "or run 'warded logout' first.")
 	var legacy []byte
@@ -374,11 +388,58 @@ func cmdReset(ctx context.Context, c *cli, args []string) error {
 	if err := ks.Delete(); err != nil {
 		errs = append(errs, fmt.Errorf("delete master key: %w", err))
 	}
+	if agentsUsed || forgetOwner {
+		errs = append(errs, authcli.DeleteAgentItems(c.secretFor, p.DataDir, p.IsPlatformDefault(), agents, forgetOwner)...)
+	}
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
 	fmt.Fprintln(c.out, "Deleted. Run 'warded setup' to start over.")
+	if keptOwner {
+		fmt.Fprintln(c.out, "Your owner identity stays in your keychain: the next 'warded owner init' offers to reuse it, "+
+			"so that the permissions it revoked stay revoked ('warded reset --forget-owner' deletes it).")
+	}
 	return nil
+}
+
+// resetAuthority lists, and prints, what reset deletes of the per-agent
+// permissions: the agent keys and their folder, and the owner identity
+// with --forget-owner. The owner identity is kept otherwise, so that its
+// revoked permissions stay revoked; reset never loads it. An install that
+// never used per-agent permissions has no agents folder: reset then reads
+// nothing more and prints nothing more than before.
+func (c *cli) resetAuthority(ctx context.Context, p paths.Paths, forgetOwner bool) (agents []string, used, keptOwner bool) {
+	dir := agentkey.Dir(p.DataDir)
+	used = fileExists(dir)
+	if used {
+		agents = agentkey.LeavesNames(p.DataDir)
+		// Best effort: an unreadable database lists no more agents (their
+		// keys are then left in the credential store).
+		if ks, master, err := c.loadInstalledKey(ctx, p); err == nil {
+			e := &env{paths: p, ks: ks, master: master}
+			if err := e.openStore(ctx); err == nil {
+				names, local, err := authstore.ResetInfo(ctx, e.st.DB)
+				if err == nil {
+					agents = append(agents, names...)
+					keptOwner = local && !forgetOwner
+				}
+			}
+			e.close()
+		}
+		slices.Sort(agents)
+		agents = slices.Compact(agents)
+		for _, n := range agents {
+			a := keystore.AgentAccountFor(p.DataDir, p.IsPlatformDefault(), n)
+			fmt.Fprintf(c.out, "  the key of agent %s in %s\n", n, c.secretFor(a).Backend())
+		}
+		fmt.Fprintf(c.out, "  %s (the agents' permission lists)\n", dir)
+	}
+	if forgetOwner {
+		owner := c.secretFor(keystore.OwnerAccountFor(p.DataDir, p.IsPlatformDefault()))
+		fmt.Fprintf(c.out, "  the owner identity of this data directory in %s, if there is one "+
+			"(permissions it signed can then no longer be revoked from here)\n", owner.Backend())
+	}
+	return agents, used, keptOwner
 }
 
 // errInUse is returned when a running server still has the database open.

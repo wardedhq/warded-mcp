@@ -45,6 +45,9 @@ type fakeWA struct {
 	entered   chan struct{}
 	ctxErrs   []error
 	identityT time.Time
+	// alias maps a recipient to the chat it resolves to (a phone-number
+	// JID to a hidden-identity one, for example).
+	alias map[string]string
 }
 
 type sentMsg struct {
@@ -65,6 +68,9 @@ func (f *fakeWA) sentCount() int                           { f.mu.Lock(); defer 
 func (f *fakeWA) lastSent() sentMsg                        { f.mu.Lock(); defer f.mu.Unlock(); return f.sent[len(f.sent)-1] }
 func (f *fakeWA) setConnected(c bool)                      { f.mu.Lock(); f.connected = c; f.mu.Unlock() }
 func (f *fakeWA) Resolve(_ context.Context, s string) (wa.Recipient, error) {
+	if jid, ok := f.alias[s]; ok {
+		return wa.Recipient{JID: jid, Name: "Fake Contact"}, nil
+	}
 	if strings.Contains(s, "@") {
 		return wa.Recipient{JID: s, Name: "Fake Contact", IsGroup: strings.HasSuffix(s, "@g.us"), IdentityChangedAt: f.identityT}, nil
 	}
@@ -98,14 +104,20 @@ type fakeDialog struct {
 	answer bool
 	calls  int
 	bodies []string
+	// onAsk, when set, runs while the dialog is open.
+	onAsk func()
 }
 
 func (d *fakeDialog) fn(_ context.Context, _, body, _ string) (bool, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	d.calls++
 	d.bodies = append(d.bodies, body)
-	return d.answer, nil
+	hook, answer := d.onAsk, d.answer
+	d.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return answer, nil
 }
 
 func (d *fakeDialog) count() int { d.mu.Lock(); defer d.mu.Unlock(); return d.calls }

@@ -14,6 +14,8 @@ before:
   hooks:
     - go mod verify
 
+# Only ./cmd/warded is released. ./cmd/warded-demo (the offline demo of
+# per-agent permissions) is built and checked in CI, never released.
 builds:
   - id: warded-nocgo
     main: ./cmd/warded

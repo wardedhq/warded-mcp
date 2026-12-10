@@ -11,7 +11,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/rs/zerolog"
 
+	"github.com/wardedhq/warded-mcp/internal/authstore"
 	"github.com/wardedhq/warded-mcp/internal/confirm"
+	"github.com/wardedhq/warded-mcp/internal/gate"
 	"github.com/wardedhq/warded-mcp/internal/lock"
 	"github.com/wardedhq/warded-mcp/internal/logx"
 	"github.com/wardedhq/warded-mcp/internal/mcpserver"
@@ -39,17 +41,8 @@ func cmdServe(ctx context.Context, c *cli, args []string) error {
 		log.Warn().Err(cfgErr).Msg("ignoring invalid config.toml, using defaults")
 	}
 
-	// stdout is the MCP transport. Give the transport a private duplicate
-	// of it and point fd 1 at stderr, so that a stray write to stdout by
-	// any dependency (fmt.Println in a library) can never corrupt the
-	// JSON-RPC stream.
-	var transport mcp.Transport
-	if mcpOut, err := isolateStdout(); err != nil {
-		log.Debug().Err(err).Msg("cannot isolate stdout; using it directly for MCP")
-	} else {
-		defer func() { _ = mcpOut.Close() }()
-		transport = &mcp.IOTransport{Reader: os.Stdin, Writer: mcpOut}
-	}
+	transport, release := serveTransport(log)
+	defer release()
 
 	// Held shared for the whole run, including when serving read-only
 	// without the connection lock, so that 'warded reset', 'logout' and
@@ -122,7 +115,7 @@ func cmdServe(ctx context.Context, c *cli, args []string) error {
 		defer close(connDone)
 		ownConnection(ctx, client, p.Lock(), lockRetryInterval, lock.Acquire,
 			func(ctx context.Context) wa.Client {
-				return connectWA(ctx, e, cfg, ret.cutoffFunc(ctx, loadPol), log)
+				return serveConnect(ctx, e, cfg, ret.cutoffFunc(ctx, loadPol), log)
 			}, log)
 	}()
 	// Runs before the store is closed: stop the connection first.
@@ -140,11 +133,66 @@ func cmdServe(ctx context.Context, c *cli, args []string) error {
 		Log:       log,
 		Version:   version,
 		Transport: transport,
+		Gate:      serveGate(ctx, e, log),
+		Now:       c.clock,
 	})
 	if err != nil && ctx.Err() != nil {
 		return nil // interrupted by a signal: clean shutdown
 	}
 	return err
+}
+
+// serveTransport returns the MCP transport of cmdServe and the function
+// that releases it. stdout is the MCP transport: the transport gets a
+// private duplicate of it and fd 1 is pointed at stderr, so that a stray
+// write to stdout by any dependency (fmt.Println in a library) can never
+// corrupt the JSON-RPC stream. Tests replace it with an in-memory
+// transport.
+var serveTransport = func(log zerolog.Logger) (mcp.Transport, func()) {
+	mcpOut, err := isolateStdout()
+	if err != nil {
+		log.Debug().Err(err).Msg("cannot isolate stdout; using it directly for MCP")
+		return nil, func() {}
+	}
+	return &mcp.IOTransport{Reader: os.Stdin, Writer: mcpOut}, func() { _ = mcpOut.Close() }
+}
+
+// serveConnect connects to WhatsApp. Tests replace it: they never open a
+// real connection.
+var serveConnect = connectWA
+
+// serveGate builds the gate of per-agent permissions. It holds no key
+// (the owner key is never loaded here) and reads nothing until a call
+// needs it, so it is built whether or not permissions are on: turning
+// them on while this server runs takes effect at the next call. A problem
+// visible now is logged; at call time the gate fails closed.
+func serveGate(ctx context.Context, e *env, log zerolog.Logger) *gate.Gate {
+	unavailable := "per-agent permissions are unavailable: every call that requires one will be refused"
+	as, err := authstore.New(e.st, e.audit, e.master)
+	if err != nil {
+		log.Error().Err(err).Msg(unavailable)
+		return nil
+	}
+	g, err := authstore.GatewayDID(e.master)
+	if err != nil {
+		log.Error().Err(err).Msg(unavailable)
+		return nil
+	}
+	gt, err := gate.New(as, e.audit, g)
+	if err != nil {
+		log.Error().Err(err).Msg(unavailable)
+		return nil
+	}
+	switch snap, err := as.Snapshot(ctx); {
+	case errors.Is(err, authstore.ErrNotEnabled):
+	case err != nil:
+		log.Error().Err(err).Msg("PER-AGENT PERMISSION DATA FAILED VERIFICATION: every call that requires a permission " +
+			"will be refused. Inspect with 'warded status'.")
+	case snap.Gateway() != "" && snap.Gateway() != g:
+		log.Error().Msg("the gateway identity recorded with the per-agent permissions is not this install's: " +
+			"every call that requires a permission will be refused")
+	}
+	return gt
 }
 
 // lockRetryInterval is how often a read-only instance retries the
@@ -397,5 +445,13 @@ func purgeOld(ctx context.Context, e *env, policyFn func(context.Context) (polic
 	r.setApplied(pol.RetentionDays)
 	if n > 0 {
 		log.Info().Int64("deleted", n).Msg(fmt.Sprintf("retention: purged messages older than %d days", pol.RetentionDays))
+	}
+	// Decision records and send salts follow the same retention, once
+	// per-agent permissions were set up (never on a database without
+	// them: off mode is unchanged).
+	if on, err := authstore.Enabled(ctx, e.st.DB); err == nil && on {
+		if err := authstore.PruneRecords(ctx, e.st.DB, cutoff.Unix()); err != nil {
+			log.Warn().Err(err).Msg("retention purge of decision records failed")
+		}
 	}
 }

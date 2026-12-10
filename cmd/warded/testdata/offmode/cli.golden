@@ -1,0 +1,194 @@
+== status, not set up
+version:        dev
+config dir:     $WARDED_HOME
+data dir:       $WARDED_HOME/data
+database:       $WARDED_HOME/data/warded.db (exists: false)
+keystore:       memory
+master key:     not available
+
+warded is not set up yet: run 'warded setup' first, in a terminal
+-> err: <nil>
+-> stderr: 
+== status 
+version:        dev
+config dir:     $WARDED_HOME
+data dir:       $WARDED_HOME/data
+database:       $WARDED_HOME/data/warded.db (exists: true)
+keystore:       memory
+master key:     present
+database opens: yes
+audit chain:    verified (1 entries)
+server:         not running
+paired:         false
+policy:         write off; read 0 allowed chat(s); write allowlist 0 chat(s); confirm auto; limits 10/h 30/day; retention 0 (keep everything)
+-> err: <nil>
+== policy show
+write:            off
+read-all:         off
+read allowlist:   (none)
+write allowlist:  (none)
+confirm:          auto
+limits:           10 per hour, 30 per day
+retention days:   0 (keep everything)
+-> err: <nil>
+== chats 
+NAME                NAME SOURCE                           CHAT ID                     NUMBER        LAST ACTIVITY     ACCESS
+Work group (group)  group name (chosen by its members)    120363000000000001@g.us     -             <time>  -
+Alice Example       chosen by the contact (not verified)  15550000001@s.whatsapp.net  +15550000001  <time>  -
+
+Names not marked "saved contact" were chosen by the contact or the group and can imitate anyone.
+Allow a chat with: warded policy allow-read <CHAT ID>
+-> err: <nil>
+== policy allow-read 15550000001@s.whatsapp.net
+Policy change:
+  read allowlist: + 15550000001@s.whatsapp.net
+
+A system dialog has opened: read the change there and type the code it shows.
+Policy saved. A running server applies it on the next tool call.
+-> err: <nil>
+-> dialog 1
+warded: approve this security change?
+This change gives the AI more access:
+
+  AI may read chat 15550000001@s.whatsapp.net
+      (direct chat, number +15550000001, chosen by the contact (not verified): "Alice Example")
+
+Only approve it if you asked for it yourself, just now.
+== policy allow-read +1 (555) 000-0002
+Policy change:
+  read allowlist: + 15550000002@s.whatsapp.net
+
+A system dialog has opened: read the change there and type the code it shows.
+Policy saved. A running server applies it on the next tool call.
+-> err: <nil>
+-> dialog 1
+warded: approve this security change?
+This change gives the AI more access:
+
+  AI may read chat 15550000002@s.whatsapp.net
+      (direct chat, number +15550000002, no name known, WARNING: warded has never seen this chat, check the ID with 'warded chats')
+
+Only approve it if you asked for it yourself, just now.
+== policy write on
+Policy change:
+  write: off -> on
+
+Note: each message will still need your explicit confirmation before it is sent.
+
+A system dialog has opened: read the change there and type the code it shows.
+Policy saved. A running server applies it on the next tool call.
+-> err: <nil>
+-> dialog 1
+warded: approve this security change?
+This change gives the AI more access:
+
+  sending messages: off -> on
+
+Only approve it if you asked for it yourself, just now.
+== policy allow-write 120363000000000001@g.us
+Policy change:
+  write allowlist: + 120363000000000001@g.us
+
+A system dialog has opened: read the change there and type the code it shows.
+Policy saved. A running server applies it on the next tool call.
+-> err: <nil>
+-> dialog 1
+warded: approve this security change?
+This change gives the AI more access:
+
+  AI may write to chat 120363000000000001@g.us
+      (GROUP: every member's messages, group name (chosen by its members): "Work group")
+
+Only approve it if you asked for it yourself, just now.
+== policy confirm os-dialog
+Policy change:
+  confirm: auto -> os-dialog
+
+To apply this change, type the code NNNN and press Enter: Policy saved. A running server applies it on the next tool call.
+-> err: <nil>
+== policy limits 5 20
+Policy change:
+  max per hour: 10 -> 5
+  max per day: 30 -> 20
+
+To apply this change, type the code NNNN and press Enter: Policy saved. A running server applies it on the next tool call.
+-> err: <nil>
+== policy retention 90
+Policy change:
+  retention days: 0 (keep everything) -> 90
+
+To apply this change, type the code NNNN and press Enter: Policy saved. A running server applies it on the next tool call.
+-> err: <nil>
+== policy deny-write 120363000000000001@g.us
+Policy change:
+  write allowlist: - 120363000000000001@g.us
+
+To apply this change, type the code NNNN and press Enter: Policy saved. A running server applies it on the next tool call.
+-> err: <nil>
+== policy read-all on
+Policy change:
+  read-all: off -> on
+
+WARNING: read-all exposes EVERY chat to the AI model and its provider.
+
+A system dialog has opened: read the change there and type the code it shows.
+Policy saved. A running server applies it on the next tool call.
+-> err: <nil>
+-> dialog 1
+warded: approve this security change?
+This change gives the AI more access:
+
+  read ALL chats: off -> on
+
+Only approve it if you asked for it yourself, just now.
+== policy read-all off
+Policy change:
+  read-all: on -> off
+
+To apply this change, type the code NNNN and press Enter: Policy saved. A running server applies it on the next tool call.
+-> err: <nil>
+== policy show
+write:            on
+read-all:         off
+read allowlist:   15550000001@s.whatsapp.net, 15550000002@s.whatsapp.net
+write allowlist:  (none)
+confirm:          os-dialog
+limits:           5 per hour, 20 per day
+retention days:   90
+-> err: <nil>
+== chats 
+NAME                NAME SOURCE                           CHAT ID                     NUMBER        LAST ACTIVITY     ACCESS
+Work group (group)  group name (chosen by its members)    120363000000000001@g.us     -             <time>  -
+Alice Example       chosen by the contact (not verified)  15550000001@s.whatsapp.net  +15550000001  <time>  read
+
+Names not marked "saved contact" were chosen by the contact or the group and can imitate anyone.
+Allow a chat with: warded policy allow-read <CHAT ID>
+-> err: <nil>
+== audit 
+Audit chain verified.
+SEQ  TIME                 KIND            DETAIL
+11   <time>  policy.changed  read-all off sig=v1
+10   <time>  policy.changed  read-all on sig=v1
+9    <time>  policy.changed  deny-write 120363000000000001@g.us sig=v1
+8    <time>  policy.changed  retention 90 days sig=v1
+7    <time>  policy.changed  limits 5/h 20/day sig=v1
+6    <time>  policy.changed  confirm os-dialog sig=v1
+5    <time>  policy.changed  allow-write 120363000000000001@g.us sig=v1
+4    <time>  policy.changed  write on sig=v1
+3    <time>  policy.changed  allow-read 15550000002@s.whatsapp.net sig=v1
+2    <time>  policy.changed  allow-read 15550000001@s.whatsapp.net sig=v1
+1    <time>  policy.changed  sign stored policy sig=v1
+-> err: <nil>
+== status 
+version:        dev
+config dir:     $WARDED_HOME
+data dir:       $WARDED_HOME/data
+database:       $WARDED_HOME/data/warded.db (exists: true)
+keystore:       memory
+master key:     present
+database opens: yes
+audit chain:    verified (11 entries)
+server:         not running
+paired:         false
+policy:         write on; read 2 allowed chat(s); write allowlist 0 chat(s); confirm os-dialog; limits 5/h 20/day; retention 90
+-> err: <nil>

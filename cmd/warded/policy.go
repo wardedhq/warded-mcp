@@ -30,6 +30,9 @@ func cmdPolicy(ctx context.Context, c *cli, args []string) error {
 	if len(args) == 0 {
 		return usagef("missing policy subcommand; one of:\n  %s", strings.Join(policyUsageLines, "\n  "))
 	}
+	if args[0] == "authority" {
+		return cmdPolicyAuthority(ctx, c, args[1:])
+	}
 	if args[0] == "show" {
 		if len(args) != 1 {
 			return usagef("policy show takes no arguments")
@@ -161,6 +164,12 @@ func wideningChanges(a, b policy.Policy, describe func(jid string) string) []str
 	}
 	if keepsLonger(a.RetentionDays, b.RetentionDays) {
 		out = append(out, fmt.Sprintf("message retention: %s -> %s days", retention(a.RetentionDays), retention(b.RetentionDays)))
+	}
+	if a.SendMode() == policy.AuthorityRequire && b.SendMode() != policy.AuthorityRequire {
+		out = append(out, "per-agent permission checks for sends: require -> off")
+	}
+	if a.ReadMode() == policy.AuthorityRequire && b.ReadMode() != policy.AuthorityRequire {
+		out = append(out, "per-agent permission checks for reads: require -> off")
 	}
 	return out
 }
@@ -425,6 +434,8 @@ func diffPolicy(a, b policy.Policy) []string {
 	field("max per hour", strconv.Itoa(a.MaxPerHour), strconv.Itoa(b.MaxPerHour))
 	field("max per day", strconv.Itoa(a.MaxPerDay), strconv.Itoa(b.MaxPerDay))
 	field("retention days", retention(a.RetentionDays), retention(b.RetentionDays))
+	field("per-agent permissions for sends", string(a.SendMode()), string(b.SendMode()))
+	field("per-agent permissions for reads", string(a.ReadMode()), string(b.ReadMode()))
 	return out
 }
 
@@ -451,6 +462,10 @@ func renderPolicy(w io.Writer, p policy.Policy) {
 	fmt.Fprintf(w, "confirm:          %s\n", p.Confirm)
 	fmt.Fprintf(w, "limits:           %d per hour, %d per day\n", p.MaxPerHour, p.MaxPerDay)
 	fmt.Fprintf(w, "retention days:   %s\n", retention(p.RetentionDays))
+	// Shown only when on, so the output is unchanged for everyone else.
+	if p.SendMode() != policy.AuthorityOff || p.ReadMode() != policy.AuthorityOff {
+		fmt.Fprintf(w, "per-agent permissions: sends %s, reads %s\n", p.SendMode(), p.ReadMode())
+	}
 }
 
 // policySummary is a one-line, identifier-free summary for `warded status`.

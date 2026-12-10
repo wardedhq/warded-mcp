@@ -81,6 +81,11 @@ type secHarness struct {
 	approvals atomic.Int32
 	approve   error // returned by the fake dialog
 	fallback  bool
+
+	// Per-agent permissions (authority_test.go): the owner and agent keys,
+	// and the clock of the commands (nil: time.Now).
+	secrets *recSecrets
+	clock   func() time.Time
 }
 
 func newSecHarness(t *testing.T) *secHarness {
@@ -91,7 +96,7 @@ func newSecHarness(t *testing.T) *secHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &secHarness{t: t, p: p, keys: newMemKeys()}
+	h := &secHarness{t: t, p: p, keys: newMemKeys(), secrets: newRecSecrets()}
 	master, err := keystore.NewMasterKey()
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +137,9 @@ func (h *secHarness) cli(extra ...string) (*cli, *bytes.Buffer) {
 			return h.approve
 		},
 		terminalFallback: h.fallback,
+		secretStore:      h.secrets.open,
+		now:              h.clock,
+		loc:              time.UTC,
 	}, &out
 }
 

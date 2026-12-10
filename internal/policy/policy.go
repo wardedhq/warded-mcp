@@ -40,6 +40,53 @@ type Policy struct {
 	MaxPerDay  int `json:"max_per_day"`
 	// RetentionDays purges older messages; 0 keeps everything.
 	RetentionDays int `json:"retention_days"`
+	// Authority selects the per-agent permission checks (warded/0.7
+	// resource delegations). Nil, the default, means off for sends and
+	// reads and is never written, so the stored policy of an install that
+	// never turned them on keeps the exact bytes of earlier versions.
+	Authority *AuthorityModes `json:"authority,omitempty"`
+}
+
+// AuthorityMode is the per-agent permission check of one kind of tool.
+type AuthorityMode string
+
+const (
+	// AuthorityOff (the default) does not check per-agent permissions.
+	AuthorityOff AuthorityMode = "off"
+	// AuthorityRequire refuses every call that does not carry a signed
+	// request VALID under a permission of an enrolled agent.
+	AuthorityRequire AuthorityMode = "require"
+)
+
+// AuthorityModes are the per-agent permission checks: Send gates
+// send_message, Read gates list_chats, get_messages and search_messages.
+// A mode written as absent (or "off") is off.
+type AuthorityModes struct {
+	Send AuthorityMode `json:"send,omitempty"`
+	Read AuthorityMode `json:"read,omitempty"`
+}
+
+// SendMode returns the per-agent permission check of sends.
+func (p Policy) SendMode() AuthorityMode {
+	if p.Authority != nil && p.Authority.Send == AuthorityRequire {
+		return AuthorityRequire
+	}
+	return AuthorityOff
+}
+
+// ReadMode returns the per-agent permission check of reads.
+func (p Policy) ReadMode() AuthorityMode {
+	if p.Authority != nil && p.Authority.Read == AuthorityRequire {
+		return AuthorityRequire
+	}
+	return AuthorityOff
+}
+
+// WithAuthority returns a copy of p with the given per-agent permission
+// checks (both off removes them from the stored policy).
+func (p Policy) WithAuthority(send, read AuthorityMode) Policy {
+	p.Authority = normalizeAuthority(&AuthorityModes{Send: send, Read: read})
+	return p
 }
 
 // Errors returned by CheckSend.

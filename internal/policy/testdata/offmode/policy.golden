@@ -1,0 +1,33 @@
+== default
+-> encoded
+{"write_enabled":false,"read_all":false,"read_allow":[],"write_allow":[],"confirm":"auto","max_per_hour":10,"max_per_day":30,"retention_days":0}
+-> stored by Save
+{"write_enabled":false,"read_all":false,"read_allow":[],"write_allow":[],"confirm":"auto","max_per_hour":10,"max_per_day":30,"retention_days":0}
+-> stored by SaveSigned
+{"write_enabled":false,"read_all":false,"read_allow":[],"write_allow":[],"confirm":"auto","max_per_hour":10,"max_per_day":30,"retention_days":0}
+policy.mac = 2:83f7cd0d8f838413330945ee6fe91ad3f497d5fc94fcb3c40d2ec8c0a9731b98
+audit: 2 policy.changed "test change sig=v1"
+-> loaded and re-encoded
+{"write_enabled":false,"read_all":false,"read_allow":[],"write_allow":[],"confirm":"auto","max_per_hour":10,"max_per_day":30,"retention_days":0}
+== allowlists and limits
+-> encoded
+{"write_enabled":true,"read_all":false,"read_allow":["15550000001@s.whatsapp.net","120363000000000001@g.us","123456789012345@lid"],"write_allow":["15550000001@s.whatsapp.net"],"confirm":"os-dialog","max_per_hour":5,"max_per_day":20,"retention_days":90}
+-> stored by Save
+{"write_enabled":true,"read_all":false,"read_allow":["15550000001@s.whatsapp.net","120363000000000001@g.us","123456789012345@lid"],"write_allow":["15550000001@s.whatsapp.net"],"confirm":"os-dialog","max_per_hour":5,"max_per_day":20,"retention_days":90}
+-> stored by SaveSigned
+{"write_enabled":true,"read_all":false,"read_allow":["15550000001@s.whatsapp.net","120363000000000001@g.us","123456789012345@lid"],"write_allow":["15550000001@s.whatsapp.net"],"confirm":"os-dialog","max_per_hour":5,"max_per_day":20,"retention_days":90}
+policy.mac = 2:00ab2ee9760c46525a6aa299befcfc2683f626b6c87a3082b4561677491ac7e6
+audit: 2 policy.changed "test change sig=v1"
+-> loaded and re-encoded
+{"write_enabled":true,"read_all":false,"read_allow":["15550000001@s.whatsapp.net","120363000000000001@g.us","123456789012345@lid"],"write_allow":["15550000001@s.whatsapp.net"],"confirm":"os-dialog","max_per_hour":5,"max_per_day":20,"retention_days":90}
+== read all
+-> encoded
+{"write_enabled":false,"read_all":true,"read_allow":[],"write_allow":[],"confirm":"elicitation","max_per_hour":10,"max_per_day":30,"retention_days":0}
+-> stored by Save
+{"write_enabled":false,"read_all":true,"read_allow":[],"write_allow":[],"confirm":"elicitation","max_per_hour":10,"max_per_day":30,"retention_days":0}
+-> stored by SaveSigned
+{"write_enabled":false,"read_all":true,"read_allow":[],"write_allow":[],"confirm":"elicitation","max_per_hour":10,"max_per_day":30,"retention_days":0}
+policy.mac = 2:d97022f811187ae229ba561de42351464f87759033f1e3ec6234a290f4e9f3f1
+audit: 2 policy.changed "test change sig=v1"
+-> loaded and re-encoded
+{"write_enabled":false,"read_all":true,"read_allow":[],"write_allow":[],"confirm":"elicitation","max_per_hour":10,"max_per_day":30,"retention_days":0}

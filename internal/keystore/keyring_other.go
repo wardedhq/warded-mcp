@@ -19,6 +19,10 @@ const backendTimeout = 15 * time.Second
 
 func newPlatform(account string) KeyStore { return newKeyringStore(Service, account) }
 
+func newPlatformSecret(account string) SecretStore {
+	return &keyringSecret{store: newKeyringStore(Service, account)}
+}
+
 // keyringStore keeps the key hex-encoded in the platform credential store
 // through github.com/zalando/go-keyring: Secret Service on Linux/BSD,
 // Credential Manager on Windows, and the `security` CLI on macOS builds
@@ -91,6 +95,47 @@ func (k *keyringStore) Backend() string {
 		return "secret-service"
 	}
 }
+
+// keyringSecret keeps a variable-length secret as "v1:" + base64 in the
+// platform credential store, with the same timeouts and error mapping as
+// the master key.
+type keyringSecret struct {
+	store *keyringStore
+}
+
+func (k *keyringSecret) Load() ([]byte, error) {
+	if err := cliKeychainGuard(runtime.GOOS, os.Getenv); err != nil {
+		return nil, err
+	}
+	s, err := withTimeout(k.store.timeout, func() (string, error) {
+		return keyring.Get(k.store.service, k.store.account)
+	})
+	if err != nil {
+		return nil, mapKeyringErr(err)
+	}
+	return decodeSecret(s)
+}
+
+func (k *keyringSecret) Store(b []byte) error {
+	if err := checkSecret(b); err != nil {
+		return err
+	}
+	if err := cliKeychainGuard(runtime.GOOS, os.Getenv); err != nil {
+		return err
+	}
+	enc := encodeSecret(b)
+	_, err := withTimeout(k.store.timeout, func() (struct{}, error) {
+		return struct{}{}, keyring.Set(k.store.service, k.store.account, enc)
+	})
+	if err != nil {
+		return mapKeyringErr(err)
+	}
+	return nil
+}
+
+func (k *keyringSecret) Delete() error { return k.store.Delete() }
+
+func (k *keyringSecret) Backend() string { return k.store.Backend() }
 
 // mapKeyringErr translates go-keyring errors. Anything other than "not
 // found" or an oversized value means the backend could not serve the

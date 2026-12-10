@@ -1,0 +1,374 @@
+# Per-agent permissions: user guide
+
+Per-agent permissions give each AI app that uses warded (an *agent*) its
+own key and its own permissions: which chats it may read, which it may
+message, and until when. You sign them from a terminal with a key that
+never leaves your keychain, as [Warded](https://github.com/wardedhq/warded)
+`warded/0.7` resource delegations. warded then checks a request signed by
+the agent on every tool call, before anything else happens.
+
+They are **off by default**. An install that never turns them on behaves,
+and stores its data, exactly as before.
+
+> An agent is a key: any program running as the same user can act within that agent's grants. Warded gives each agent least authority, expiry and revocation, not isolation from other software of the same user.
+
+Per-agent permissions add to the read and write allowlists and to the
+confirmation of every message; they replace none of them. A call must be
+allowed by both the policy and the agent's permission, and every message
+is still approved by you.
+
+- [Quick start](#quick-start)
+- [Modes](#modes)
+- [The owner identity](#the-owner-identity)
+- [Agents](#agents)
+- [Granting permissions](#granting-permissions)
+- [Agreements and consent](#agreements-and-consent)
+- [Revoking](#revoking)
+- [Renewal](#renewal)
+- [Running an agent: the relay](#running-an-agent-the-relay)
+- [What the model sees when a call is refused](#what-the-model-sees-when-a-call-is-refused)
+- [DID-only mode](#did-only-mode)
+- [warded status](#warded-status)
+- [Reset and downgrade](#reset-and-downgrade)
+- [Recovery](#recovery)
+
+## Quick start
+
+```sh
+warded agent add assistant
+warded agent grant assistant --read Bob --send Bob --for 1h
+claude mcp add warded -- warded agent run assistant
+```
+
+1. `agent add` creates the agent's key in your keychain. The first time,
+   it also creates your owner identity (below). It asks you to type a code
+   shown in the terminal.
+2. `agent grant` shows the permission in a system dialog, in plain words,
+   and signs it once you approve. While the checks are off, it then offers
+   to turn them on.
+3. Your AI app starts `warded agent run assistant` instead of
+   `warded serve`.
+
+The chats can be named by JID (from `warded chats`), by phone number in
+international format, or by the exact name of a chat in your local store.
+
+## Modes
+
+```sh
+warded policy authority send require   # check every send_message
+warded policy authority read require   # check list_chats, get_messages, search_messages
+warded policy authority send off
+warded policy authority read off
+```
+
+- `off` (the default): no per-agent check; any AI app started with
+  `warded serve` works as before.
+- `require`: every checked call must carry a request signed by an enrolled
+  agent, under a permission you signed. Anything else is refused before
+  any dialog. An AI app started with plain `warded serve` gets
+  `E_REQ_MISSING`.
+
+Turning a check on (`off` to `require`) narrows what AI apps can do: it
+asks for a code typed in the terminal. Turning it off widens it: it must
+be approved in a system dialog. The modes are part of the signed policy,
+so putting back an older policy is detected like any other policy change.
+`warded policy show` prints them only once one of them is on.
+
+If the checks are on but warded cannot read its permission data (for
+example after tampering), every checked call is refused
+(`E_REQ_INTERNAL`): it fails closed.
+
+## The owner identity
+
+Permissions are signed by your *owner identity*. By default it is a
+`did:key` whose key is created in your OS keychain (item `owner-key`) and
+used **only by terminal commands**: `warded serve` and the relay never load
+it. A test of the import graph checks that the server-side code never
+imports the code that loads it; `warded serve` and `warded agent run`
+share the `warded` binary with the terminal commands, and runtime tests
+check that they never open it.
+
+```sh
+warded owner init               # create it explicitly (agent add does it too)
+warded owner show               # the owner, this gateway's identity, the signing log
+warded owner renew              # re-sign the status that keeps permissions fresh
+warded owner log export --out FILE
+```
+
+- `owner show` prints the owner, the gateway's identity (a `did:key`
+  derived from warded's master key, which permissions name as the only
+  server they are valid for), the number of signed objects, and the next
+  renewal due.
+- Every object the owner key signs is appended to a *signing log* in the
+  database, hash-chained, and the keychain item records the log's head.
+  This lets warded notice a database restored from an older backup and
+  refuse to sign from it (see [Recovery](#recovery)).
+- `owner log export` writes the log (every entry and the signed bytes) to a
+  file, so that you can keep a copy elsewhere. The file names the chats of
+  your permissions: keep it private.
+
+The local owner key cannot be rotated in this version. If you need key
+rotation, use a `did:warded` owner in [DID-only mode](#did-only-mode).
+
+## Agents
+
+```sh
+warded agent add NAME       # 1 to 32 lowercase letters, digits or hyphens
+warded agent list
+warded agent show NAME
+```
+
+An agent is a key (item `agent-key:NAME` in your keychain) and a name. It
+can do nothing until you grant it permissions. `agent list` shows each
+agent, its permissions and when they end; `agent show` adds the
+identifiers, windows, freshness limits and the agreements it accepted for
+you.
+
+## Granting permissions
+
+```sh
+warded agent grant NAME [--read CHAT]... [--send CHAT]... --for DUR [--group] [--max-age DUR] [--agreement A]
+warded agent grant NAME --refresh
+```
+
+- `--for` is required: from 5 minutes to 7 days for `--send`, to 30 days
+  for `--read`. Every permission ends on its own.
+- `--read` names the agent's **complete** read set: a new grant replaces
+  the previous read permission (the old one is revoked in the same step,
+  and the chats no longer named are listed). At most 64 identifiers,
+  aliases included.
+- `--send` to a group needs `--group`: every member would receive the
+  agent's messages.
+- `--agreement A` ties a permission to send to a Warded agreement with one
+  other participant (below).
+- `--max-age` lowers the freshness limit (by default, the whole window: a
+  grant needs no renewal).
+- `--refresh` re-signs the agent's current permissions with the same end,
+  adding identifiers that appeared since (see the alias rule in
+  [profile.md](profile.md#resources)). `warded status` says when one is
+  needed.
+
+The system dialog names the agent, the chats (names and identifiers) and
+the end, for example *"assistant may read Bob (…) and send messages to Bob
+(…) until 10:00 today. Every message still needs your approval."* Nothing
+is signed unless you approve it there.
+
+A permission never widens your allowlists. If a chat you grant is not on
+the matching allowlist, `agent grant` says so, and the call stays refused
+by the policy.
+
+## Agreements and consent
+
+```sh
+warded agreement add FILE          # an RFC-0004 agreement bundle that names you
+warded agreement list
+warded agreement bundle A --out FILE
+warded agreement remove A
+warded agent consent NAME --agreement A [--for DUR] [--max-age DUR]
+```
+
+- `agreement add` stores an agreement someone proposed to you, after
+  checking it with the protocol verifier, and shows its state.
+- `agent consent` lets an agent accept the agreement for you (a delegated
+  consent, RFC-0004): you approve it in a system dialog, the agent signs
+  the acceptance, and the agreement becomes ACCEPTED for anyone who holds
+  it. That acceptance counts only while you keep the consent delegation
+  fresh (renewal every 7 days, done by any owner command) and until you
+  revoke the agent. For an agreement that must last, consent yourself with
+  your own tool instead.
+- `agreement bundle` rebuilds the agreement with what you hold now
+  (consents and statuses), to give to the other participants.
+- `agent grant … --send CHAT --agreement A` binds a permission to send to
+  the agreement: requests under it name the agreement, and the gateway
+  refuses them unless the agreement is in force (`E_AGREEMENT`,
+  `E_AGREEMENT_UNCONFIRMED`).
+  Ending or amending the agreement does not end the permission; revoking
+  it does.
+
+## Revoking
+
+```sh
+warded agent revoke NAME [--grants-only] [--status-out FILE]
+```
+
+Before you type the code, it lists everything the agent holds: its
+permissions and the agreements it accepted for you. Then, at once:
+
+1. The agent is disabled in the database: the gateway refuses it from the
+   next call, including a message whose dialog is already open (it ends
+   `NOT SENT (E_REVOKED)` when you approve it).
+2. One status is signed that revokes every permission and consent
+   delegation the signing log shows you issued to the agent, including
+   those that already ended: a revocation covers the past, so what was
+   signed under them no longer verifies. A status lists at most 256 ids:
+   those in force first, then the most recently ended (the command says
+   how many it left out). It is written to `--status-out` (by default
+   under `statuses/` in warded's directory).
+3. The agent's key and permission file are deleted: its relay cannot
+   start again.
+
+Give the status file to everyone who holds the agent's permissions or the
+agreements it accepted for you. Revocation is retroactive: anyone who adds
+the status to an agreement or a request bundle gets INVALID `E_REVOKED`,
+for the past too. Copies held by people who never get the status stay
+valid until they go stale (at most 7 days for consent delegations). Here,
+an agreement the agent accepted for you shows as INVALID (`E_REVOKED`) in
+`agreement list` and `agreement bundle`, and a permission bound to it is
+refused (`E_AGREEMENT`).
+
+If signing fails after step 1 (for example the keychain refuses a write),
+the gateway still refuses what you revoked (`E_REQ_AGENT`, or
+`E_REQ_REVOKED` for another agent's permission bound to an agreement the
+revoked agent accepted), and the next owner command signs the revocation
+(see Renewal). The same holds when narrowing a read set with `agent grant`
+fails after the old permission was recorded as revoked.
+
+`--grants-only` revokes the permissions but not the consent delegations:
+agreements the agent accepted for you keep counting until their
+delegations expire or go stale. The agent is still disabled and its key
+deleted. An ended delegation whose details this computer no longer holds
+is left out, since it may be a consent delegation.
+
+## Renewal
+
+A permission with `check: status` counts only while a recent status from
+you lists it as active. Grants are signed with a freshness limit equal to
+their window, so they need no renewal. Consent delegations have a
+freshness limit of 7 days: every owner command (grant, consent, revoke,
+renew) signs a new status, and `warded owner renew` does only that.
+`warded status` shows the next renewal due.
+
+That status also revokes the permissions you revoked here whose revocation
+no signed status carries yet: a command that recorded a revocation but
+stopped before signing it (a keychain error, an interruption) is completed
+by the next one, and the command says so.
+
+## Running an agent: the relay
+
+```sh
+claude mcp add warded -- warded agent run assistant
+```
+
+or, for clients configured with JSON:
+
+```json
+{ "mcpServers": { "warded": { "command": "warded", "args": ["agent", "run", "assistant"] } } }
+```
+
+`warded agent run NAME` starts `warded serve` as its child and passes the
+MCP messages through. For each checked tool call it picks one of the
+agent's permissions, signs a request for that exact call with the agent's
+key (valid for 5 minutes, used once), and attaches it. It holds the
+agent's key and nothing else: it never opens the database and decides
+nothing; the gateway checks everything against what it holds itself.
+
+Two AI apps can each run their own relay at the same time. Only one
+gateway holds the WhatsApp connection (the first started); the other
+serves stored messages, and its sends report that WhatsApp is not
+connected.
+
+An MCP client can also sign requests itself, as the offline demo's agents
+do; [profile.md](profile.md) describes what it must send.
+
+## What the model sees when a call is refused
+
+```
+NOT ALLOWED (E_SCOPE): the user has not allowed assistant to message this chat. Nothing was sent and no confirmation was shown. Only the user can change this, from a terminal. Do not retry and do not run warded commands.
+```
+
+Reasons are written for you and never name a command, so that a model
+cannot be told how to widen its own access. A send refused when it is
+checked again after your approval reads `NOT SENT (CODE): …`. The codes
+are listed in [profile.md](profile.md#codes).
+
+## DID-only mode
+
+If your owner identity lives elsewhere (another device, a hardware key, a
+`did:warded` identity with key rotation), pin it instead of creating a
+local key:
+
+```sh
+warded owner init --did DID           # approved in a system dialog
+warded owner kel import FILE          # did:warded only: its key events
+warded agent add NAME                 # the agent key is still local
+warded agent enroll NAME FILE [--group]
+warded status add FILE
+```
+
+- No owner key is on this computer. You sign permissions with your own
+  tool (root delegations, `delegate: 0`, `servers` naming this gateway's
+  identity, one action, `wa:` resources, `check: status`) and enroll them
+  with `agent enroll`, which checks them before storing them.
+- You also sign the statuses that keep them fresh and that revoke them,
+  and add them with `warded status add FILE`.
+- `agent revoke` still disables the agent here and deletes its key at
+  once, then prints the identifiers to revoke with your own tool.
+
+## warded status
+
+Once per-agent permissions are set up, `warded status` adds a few lines:
+the modes, the owner and gateway identities, each agent and when its
+permissions end, the next renewal due, and warnings (an identifier that
+appeared for a granted contact, refused calls in the last hour). These
+lines may name `warded` commands: they are for you, not for the model.
+
+## Reset and downgrade
+
+- The first per-agent command upgrades the database to schema version 3.
+  Older warded builds then refuse to open it ("database schema version 3
+  is newer than this build supports (2)"). Turning the checks off again
+  does not downgrade it. **Downgrading is not supported.**
+- `warded reset` deletes the database, the master key and the agents' keys.
+  It keeps the owner key, so that a later `owner init` (or `agent add`)
+  offers to reuse it and the permissions it revoked stay revoked.
+  `warded reset --forget-owner` deletes the owner key too.
+
+## Recovery
+
+There is no automatic recovery in this version. These are the cases warded
+refuses, and what to do.
+
+**"refusing to sign: this database's owner signing log is older than the
+one recorded in your keychain"**: the database was restored from an older
+backup. It may have forgotten revocations, and a status signed from it
+could list a revoked permission as active again; warded therefore refuses
+to sign from it. `agent revoke` still disables the agent here at once.
+
+1. Best: put back the latest database (`data/warded.db`) if you have it.
+2. Otherwise, start over with the same owner identity:
+   `warded reset` (it keeps the owner key), `warded setup`, then
+   `warded agent add NAME` (or `warded owner init`), which offers to reuse
+   the owner identity. Its revoked permissions stay revoked: they are
+   kept in the keychain item. Add your agents again and grant new
+   permissions. Permissions signed before the reset are no longer listed
+   as active by your statuses, so copies held elsewhere go stale within
+   their freshness limit.
+
+**"the key of this gateway's owner identity (…) is not in your keychain"**,
+or **"… has its key in the keychain of an earlier setup; replacing it is
+not supported in this version"**: the owner key is not in this keychain
+(another computer, another `WARDED_HOME`, a keychain reset).
+
+1. Use the keychain, or the `WARDED_HOME`, that holds it.
+2. Otherwise, start over: `warded reset`, then set up again; a new owner
+   identity is created. Tell the people who hold agreements accepted
+   through the old one: nothing can revoke its permissions any more, and
+   they stop counting only when they go stale.
+3. Or pin an external owner: `warded owner init --did DID --replace`.
+
+**"this database holds the signing log of another owner identity"**: the
+keychain holds a different owner than the one this database was used
+with. Use the matching keychain or `WARDED_HOME`, or start over as above.
+
+**"the per-agent permission data failed its integrity check"**: rows of
+the permission data were edited, removed or rolled back outside warded.
+Every checked call is refused until it is fixed. Put back the latest
+database, or start over as above.
+
+**The owner key may have been copied** (malware running as your user, a
+backup of an unlocked keychain): a `did:key` cannot be rotated or declared
+compromised. Whoever holds it can sign permissions and consents in your
+name, for any gateway, until those who rely on them stop trusting it. Run
+`warded reset --forget-owner`, set up again with a new owner, and tell
+everyone who holds agreements you accepted. To be able to rotate keys, use
+a `did:warded` owner in [DID-only mode](#did-only-mode).

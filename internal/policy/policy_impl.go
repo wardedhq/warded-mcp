@@ -110,7 +110,29 @@ func encodePolicy(p Policy) ([]byte, error) {
 func (p Policy) normalize() Policy {
 	p.ReadAllow = dedupe(p.ReadAllow)
 	p.WriteAllow = dedupe(p.WriteAllow)
+	p.Authority = normalizeAuthority(p.Authority)
 	return p
+}
+
+// normalizeAuthority returns a new value with "off" modes written as
+// absent, and nil when both modes are off, so that a policy without
+// per-agent permission checks encodes exactly as before they existed.
+// Invalid modes are kept for validate to refuse.
+func normalizeAuthority(a *AuthorityModes) *AuthorityModes {
+	if a == nil {
+		return nil
+	}
+	norm := func(m AuthorityMode) AuthorityMode {
+		if m == AuthorityOff {
+			return ""
+		}
+		return m
+	}
+	n := AuthorityModes{Send: norm(a.Send), Read: norm(a.Read)}
+	if n.Send == "" && n.Read == "" {
+		return nil
+	}
+	return &n
 }
 
 func dedupe(in []string) []string {
@@ -141,6 +163,15 @@ func (p Policy) validate() error {
 	}
 	if p.RetentionDays < 0 || p.RetentionDays > maxRetentionDays {
 		return fmt.Errorf("policy: retention_days must be between 0 and %d", maxRetentionDays)
+	}
+	if a := p.Authority; a != nil {
+		for _, m := range []AuthorityMode{a.Send, a.Read} {
+			switch m {
+			case "", AuthorityOff, AuthorityRequire:
+			default:
+				return fmt.Errorf("policy: invalid per-agent permission mode %q (want off or require)", string(m))
+			}
+		}
 	}
 	// Error messages deliberately do not echo JIDs (logs must not contain them).
 	for i, j := range p.ReadAllow {

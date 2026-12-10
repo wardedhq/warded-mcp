@@ -13,6 +13,7 @@ require (
 	github.com/ncruces/zenity v0.10.15
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/rs/zerolog v1.35.1
+	github.com/wardedhq/warded/protocol v0.0.0-20261210070348-a8f89c249cf2
 	github.com/zalando/go-keyring v0.2.8
 	go.mau.fi/libsignal v0.2.3
 	go.mau.fi/whatsmeow v0.0.0-20261202155347-f9f3b1a41006

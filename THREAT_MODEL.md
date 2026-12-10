@@ -22,6 +22,42 @@ report it (see [SECURITY.md](SECURITY.md)).
   device, end-to-end encrypted Signal protocol).
 - The policy is changed only through the `warded policy` CLI.
 
+With per-agent permissions (Warded `warded/0.7`, off by default, see
+[docs/authority.md](docs/authority.md)):
+
+```
+ MCP client
+        |  stdio, same OS user
+        v
+ warded agent run NAME  (relay: holds the agent key only; signs a request per tool call)
+        |  stdio, child process
+        v
+ warded serve ── per-agent check ── policy check ── human confirmation ── whatsmeow
+        |          (VerifyRequest on a bundle built from the gateway's own data)
+        v
+ encrypted SQLite: permissions, statuses, agreements, owner signing log,
+                   single-use table, decision records
+
+ terminal commands (warded owner|agent|agreement|policy authority)
+        └── the only users of the owner key (OS credential store)
+```
+
+- The owner key signs permissions (delegations), consents and statuses. It
+  is loaded only by terminal commands. The server-side packages (the MCP
+  server, the gate, the relay, the authority store, the agent key, the
+  record codec, the profile) never import the code that loads it, which an
+  import-graph test enforces.
+  `warded serve` and `warded agent run` share the `warded` binary with the
+  terminal commands, so that code is linked into the program they run:
+  their own files do not import it (the same test), and runtime tests
+  check that they never open the owner key (`serve` opens no
+  credential-store item, the relay only its agent's key).
+- Each agent has its own key, held by its relay. The relay never opens the
+  database and decides nothing.
+- No MCP tool can obtain, change, enroll or revoke a permission:
+  permissions, statuses, agreements and key events enter only through the
+  CLI.
+
 ## Trust assumptions
 
 - **Trusted:** the human at the keyboard, the local OS user account and
@@ -34,6 +70,11 @@ report it (see [SECURITY.md](SECURITY.md)).
 - **Partially trusted:** the MCP client. It is trusted to launch warded and
   relay tool calls, and to display elicitation requests faithfully when that
   confirmation channel is used.
+- **Per-agent permissions change none of this.** The relay, the gateway and
+  the terminal commands all run as your user, and each agent key is as safe
+  as the credential store it is in:
+
+  > An agent is a key: any program running as the same user can act within that agent's grants. Warded gives each agent least authority, expiry and revocation, not isolation from other software of the same user.
 
 ## Assets
 
@@ -45,6 +86,12 @@ report it (see [SECURITY.md](SECURITY.md)).
 | The policy                    | Decides which chats the model can see and write to.                              |
 | The master key                | Decrypts all of the above.                                                       |
 | The audit log                 | Your record of what was sent and when the policy changed.                        |
+| The owner key (opt-in)        | Signs permissions, consents and statuses in your name, for any gateway and any agreement. |
+| Agent keys (opt-in)           | Each signs requests within its agent's permissions.                              |
+| The gateway identity G        | Derived from the master key; permissions are valid for this gateway only. It signs nothing. |
+| Permission data               | Permissions, statuses, agreements, the owner signing log and the enrolled agents: they decide what each agent may do. |
+| The single-use table          | Keeps each signed request from being used twice.                                 |
+| Decision records and bundles  | What the gateway decided, on which signed bytes.                                 |
 
 ## Adversaries
 
@@ -169,6 +216,64 @@ Defences:
 - No link previews are generated, so warded does not fetch URLs found in
   messages.
 
+### 6. Per-agent permissions (opt-in)
+
+**Trust boundaries.** The gateway does not trust the relay: it rebuilds
+every request bundle from the request it received and the permissions,
+statuses and agreements it holds itself (nothing else from the call), and
+verifies it with the protocol verifier. Any program holding an agent's key
+could replace the relay. Between programs of the same user there is no
+boundary at all (see "Trust assumptions").
+
+Cases:
+
+- **A stolen request.** A request is valid for at most 360 s (a lifetime of
+  at most 300 s, plus 60 s of clock allowance), for the exact arguments of
+  one call (a send's digest binds the text with a random salt), once (the
+  single-use table), and for this gateway only. A stolen send request still
+  needs your approval in the dialog.
+- **A stolen agent key.** It acts within that agent's permissions until
+  they end (at most 7 days for sending, 30 for reading) or you revoke the
+  agent. The revoke
+  disables the agent in the database at once, so this gateway refuses it
+  whoever holds the key.
+- **A stolen owner key (`did:key`).** It cannot be rotated or declared
+  compromised. Its holder can sign permissions, consents and statuses in
+  your name, for any gateway and any agreement, until those who rely on
+  them stop trusting the identity. This gateway uses only permissions and
+  statuses that entered through its CLI, so using them here also needs
+  your user account. Recovery: `warded reset --forget-owner`, a new owner,
+  and telling everyone who holds agreements you accepted
+  ([docs/authority.md](docs/authority.md#recovery)). A `did:warded` owner
+  (DID-only mode) supports key rotation.
+- **Selective rollback.** Each row of the permission data carries a MAC,
+  and the set of rows carries a MAC bound to the newest `authority.changed`
+  entry of the HMAC-chained audit log. Putting back, deleting or adding any
+  row (for example to re-enable a revoked agent) is detected, and every
+  checked call is then refused (`E_REQ_INTERNAL`). The single-use table is
+  deliberately not MAC-bound (ADR-0010): rolling back its pages lets a
+  captured request that is still within its lifetime run once more.
+- **Whole-file rollback, or a copy restored on a second host.** Rolling the
+  whole database back, audit log included, is not detected (no external
+  anchor), and neither is running a copy of the data directory and master
+  key elsewhere. Such a copy may have forgotten a revocation or the
+  requests already used: a revoked agent could be accepted again there
+  until its permissions end, and a request could be used a second time
+  within its lifetime (the exposure ADR-0010 states). Statuses already
+  given to others keep applying for them, and the terminal commands refuse
+  to sign from a database whose owner signing log is older than the
+  keychain's record of it.
+- **Forged evidence packs.** Anyone can write a pack. Its signed parts
+  cannot be forged without the agents' and the owner's keys; `warded
+  evidence verify` compares every result's owner and server with the pins
+  or with `--owner` and `--server` (exit status 3 for an executed record
+  that does not match). A pack can leave records or statuses out, and its
+  times and outcomes are declarations ([docs/EVIDENCE.md](docs/EVIDENCE.md)).
+- **A manipulated model.** Refusal texts never name a command, so that a
+  model cannot be talked into widening its own permissions, and no tool
+  touches them. A refusal before any prompt asks no human and does not
+  count as a declined message.
+
 ## What warded does NOT defend against
 
 - **Malware or agents running as your OS user.** Anything with your user's
@@ -196,6 +301,22 @@ Defences:
 - **Supply-chain attacks** beyond what `go.sum`, pinned CI actions, Dependabot
   cooldowns, govulncheck and (once published) signed releases mitigate.
 
+With per-agent permissions:
+
+- **Programs of the same user** acting within an agent's grants (see the
+  same-user sentence under "Trust assumptions").
+- **Records are declarations.** The time, outcome and completeness of the
+  decision records are the gateway's word; only the bundle bytes are
+  signed.
+- **Retroactive revocation.** A revocation published later makes earlier
+  results INVALID when re-checked. That is the protocol's design, not a
+  fault of the record.
+- **Contact identifiers in clear.** Permissions name chats (phone numbers,
+  group IDs) in clear, and so do evidence packs and `warded owner log
+  export` files. None of them contains message text.
+- **Whole-file rollback** of the database, and copies of it run elsewhere
+  (above).
+
 ## Credential store notes per OS
 
 - **macOS (Keychain).** Keychain items carry an access control list bound to
@@ -217,6 +338,18 @@ Defences:
 - **Windows (Credential Manager).** Credentials are protected by DPAPI for
   your user account. There is no per-application ACL: any process running as
   your user can read them.
+- **Per-agent permissions** add items next to the master key, with the same
+  attributes and the same per-OS behaviour: `owner-key` (the owner
+  identity, the head of its signing log and the permissions it revoked)
+  and `agent-key:NAME` (one per agent). Outside the default data directory
+  their names carry a hash of the directory. Each item holds at most 1900
+  bytes on every platform, which bounds the owner's unexpired permissions
+  to 90 at a time (a command that would exceed it is refused before
+  signing). The owner item is read only by terminal commands; agent items
+  by their relay and by the commands that act for the agent. `warded agent
+  revoke` deletes the agent's item, `warded reset` deletes every agent item
+  and keeps the owner item unless `--forget-owner` is given, so that a new
+  setup keeps its revocations.
 
 ## Logging and privacy
 

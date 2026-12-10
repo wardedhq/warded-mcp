@@ -8,11 +8,13 @@ package mcpserver
 
 import (
 	"context"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/rs/zerolog"
 	"github.com/wardedhq/warded-mcp/internal/audit"
 	"github.com/wardedhq/warded-mcp/internal/confirm"
+	"github.com/wardedhq/warded-mcp/internal/gate"
 	"github.com/wardedhq/warded-mcp/internal/policy"
 	"github.com/wardedhq/warded-mcp/internal/store"
 	"github.com/wardedhq/warded-mcp/internal/wa"
@@ -34,6 +36,13 @@ type Deps struct {
 	// stray write to os.Stdout by a dependency can corrupt the JSON-RPC
 	// stream.
 	Transport mcp.Transport
+	// Gate checks the calls that per-agent permissions gate (require mode
+	// only). When the policy requires signed requests and Gate is nil,
+	// every gated call is refused.
+	Gate *gate.Gate
+	// Now is the gateway clock that requests are verified at; nil means
+	// time.Now.
+	Now func() time.Time
 }
 
 // Run serves MCP over stdin/stdout (or d.Transport) until ctx is done or

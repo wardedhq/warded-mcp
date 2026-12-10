@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wardedhq/warded-mcp/internal/gate"
 	"github.com/wardedhq/warded-mcp/internal/policy"
+	"github.com/wardedhq/warded-mcp/internal/profile"
 	"github.com/wardedhq/warded-mcp/internal/store"
 	"github.com/wardedhq/warded-mcp/internal/untrusted"
 )
@@ -237,14 +239,25 @@ func (h *handlers) loadPolicy(ctx context.Context) (policy.Policy, *mcp.CallTool
 	return p, nil
 }
 
-func (h *handlers) listChats(ctx context.Context, _ *mcp.CallToolRequest, in ListChatsIn) (*mcp.CallToolResult, ListChatsOut, error) {
+func (h *handlers) listChats(ctx context.Context, req *mcp.CallToolRequest, in ListChatsIn) (*mcp.CallToolResult, ListChatsOut, error) {
 	p, res := h.loadPolicy(ctx)
 	if res != nil {
 		return res, ListChatsOut{}, nil
 	}
+	// Require mode: a signed request for the set of chats its permission
+	// lists; the result is restricted to that set (RFC-0007 §11.6).
+	var d *gate.Decision
+	if p.ReadMode() == policy.AuthorityRequire {
+		if d = h.gateCheck(ctx, req, gate.Call{Tool: profile.ToolListChats, Phase: gate.PhaseFirst}); !d.OK() {
+			return h.refuse(ctx, d), ListChatsOut{}, nil
+		}
+		if res := h.execute(ctx, d); res != nil {
+			return res, ListChatsOut{}, nil
+		}
+	}
 	limit := clampLimit(in.Limit, defaultChatLimit, maxChatLimit)
 	var chats []store.Chat
-	if p.ReadAll {
+	if p.ReadAll && d == nil {
 		all, err := h.d.Store.ListChats(ctx, store.ListChatsOpts{Query: in.Query, Limit: limit})
 		if err != nil {
 			h.d.Log.Error().Err(err).Msg("list chats")
@@ -252,15 +265,20 @@ func (h *handlers) listChats(ctx context.Context, _ *mcp.CallToolRequest, in Lis
 		}
 		chats = all
 	} else {
-		// Only the allowlist is consulted: other chats are never even loaded.
+		// Only the allowlist (or the permitted set) is consulted: other
+		// chats are never even loaded.
+		allow := p.ReadAllow
+		if d != nil {
+			allow = readableSet(p, d)
+		}
 		q := strings.ToLower(in.Query)
-		for _, jid := range p.ReadAllow {
+		for _, jid := range allow {
 			c, err := h.d.Store.GetChat(ctx, jid)
 			if errors.Is(err, sql.ErrNoRows) {
 				c = store.Chat{JID: jid, IsGroup: strings.HasSuffix(jid, "@g.us")}
 			} else if err != nil {
 				h.d.Log.Error().Err(err).Msg("get chat")
-				return errResult("could not list chats"), ListChatsOut{}, nil
+				return withDecision(errResult("could not list chats"), d), ListChatsOut{}, nil
 			}
 			if q != "" && !strings.Contains(strings.ToLower(c.Name), q) && !strings.Contains(strings.ToLower(c.JID), q) {
 				continue
@@ -291,10 +309,10 @@ func (h *handlers) listChats(ctx context.Context, _ *mcp.CallToolRequest, in Lis
 	if out.Note != "" {
 		b.WriteString("\n" + out.Note + "\n")
 	}
-	return untrustedTextResult(fmt.Sprintf("%d readable chat(s):\n%s", len(out.Chats), b.String())), out, nil
+	return withDecision(untrustedTextResult(fmt.Sprintf("%d readable chat(s):\n%s", len(out.Chats), b.String())), d), out, nil
 }
 
-func (h *handlers) getMessages(ctx context.Context, _ *mcp.CallToolRequest, in GetMessagesIn) (*mcp.CallToolResult, GetMessagesOut, error) {
+func (h *handlers) getMessages(ctx context.Context, req *mcp.CallToolRequest, in GetMessagesIn) (*mcp.CallToolResult, GetMessagesOut, error) {
 	jid := strings.TrimSpace(in.ChatJID)
 	if jid == "" {
 		return errResult("chat_jid is required; use list_chats to find it"), GetMessagesOut{}, nil
@@ -303,30 +321,45 @@ func (h *handlers) getMessages(ctx context.Context, _ *mcp.CallToolRequest, in G
 	if res != nil {
 		return res, GetMessagesOut{}, nil
 	}
+	// Require mode: a signed request for this exact chat, which its
+	// permission lists.
+	var d *gate.Decision
+	if p.ReadMode() == policy.AuthorityRequire {
+		if d = h.gateCheck(ctx, req, gate.Call{Tool: profile.ToolGetMessages, Chat: jid, Phase: gate.PhaseFirst}); !d.OK() {
+			return h.refuse(ctx, d), GetMessagesOut{}, nil
+		}
+	}
 	if !p.CanRead(jid) {
-		return notReadable(jid), GetMessagesOut{}, nil
+		return withDecision(notReadable(jid), d), GetMessagesOut{}, nil
 	}
 	limit := clampLimit(in.Limit, defaultMessageLimit, maxMessageLimit)
+	var (
+		before time.Time
+		seq    int64 = -1
+	)
+	if in.Before != "" {
+		var perr error
+		if before, seq, perr = parseBefore(strings.TrimSpace(in.Before)); perr != nil {
+			return withDecision(errResult("before must be the next_before value of a previous result, or an RFC3339 timestamp such as 2026-01-02T15:04:05Z"), d), GetMessagesOut{}, nil
+		}
+	}
+	if d != nil {
+		if res := h.execute(ctx, d); res != nil {
+			return res, GetMessagesOut{}, nil
+		}
+	}
 	var (
 		msgs []store.Message
 		err  error
 	)
-	if in.Before == "" {
-		msgs, err = h.d.Store.GetMessages(ctx, jid, time.Time{}, limit)
+	if seq < 0 {
+		msgs, err = h.d.Store.GetMessages(ctx, jid, before, limit)
 	} else {
-		before, seq, perr := parseBefore(strings.TrimSpace(in.Before))
-		if perr != nil {
-			return errResult("before must be the next_before value of a previous result, or an RFC3339 timestamp such as 2026-01-02T15:04:05Z"), GetMessagesOut{}, nil
-		}
-		if seq < 0 {
-			msgs, err = h.d.Store.GetMessages(ctx, jid, before, limit)
-		} else {
-			msgs, err = h.d.Store.GetMessagesBefore(ctx, jid, before, seq, limit)
-		}
+		msgs, err = h.d.Store.GetMessagesBefore(ctx, jid, before, seq, limit)
 	}
 	if err != nil {
 		h.d.Log.Error().Err(err).Msg("get messages")
-		return errResult("could not read messages"), GetMessagesOut{}, nil
+		return withDecision(errResult("could not read messages"), d), GetMessagesOut{}, nil
 	}
 	full := len(msgs) == limit
 	msgs, expired := keepRetained(msgs, retentionCutoff(p, time.Now()))
@@ -348,10 +381,10 @@ func (h *handlers) getMessages(ctx context.Context, _ *mcp.CallToolRequest, in G
 		out.NextBefore = encodeCursor(msgs[len(msgs)-1])
 		fmt.Fprintf(&b, "More messages may exist: pass before=%s to get older ones.\n", out.NextBefore)
 	}
-	return untrustedTextResult(b.String()), out, nil
+	return withDecision(untrustedTextResult(b.String()), d), out, nil
 }
 
-func (h *handlers) searchMessages(ctx context.Context, _ *mcp.CallToolRequest, in SearchMessagesIn) (*mcp.CallToolResult, SearchMessagesOut, error) {
+func (h *handlers) searchMessages(ctx context.Context, req *mcp.CallToolRequest, in SearchMessagesIn) (*mcp.CallToolResult, SearchMessagesOut, error) {
 	query := strings.TrimSpace(in.Query)
 	if query == "" {
 		return errResult("query is required"), SearchMessagesOut{}, nil
@@ -360,13 +393,25 @@ func (h *handlers) searchMessages(ctx context.Context, _ *mcp.CallToolRequest, i
 	if res != nil {
 		return res, SearchMessagesOut{}, nil
 	}
+	jid := strings.TrimSpace(in.ChatJID)
+	// Require mode: a signed request for this chat, or for the set of
+	// chats its permission lists, to which the search is then restricted.
+	var d *gate.Decision
+	if p.ReadMode() == policy.AuthorityRequire {
+		if d = h.gateCheck(ctx, req, gate.Call{Tool: profile.ToolSearchMessages, Chat: jid, Phase: gate.PhaseFirst}); !d.OK() {
+			return h.refuse(ctx, d), SearchMessagesOut{}, nil
+		}
+	}
 	var scope []string
-	switch jid := strings.TrimSpace(in.ChatJID); {
+	switch {
 	case jid != "":
 		if !p.CanRead(jid) {
-			return notReadable(jid), SearchMessagesOut{}, nil
+			return withDecision(notReadable(jid), d), SearchMessagesOut{}, nil
 		}
 		scope = []string{jid}
+	case d != nil:
+		// Never nil: an empty set must not become every chat.
+		scope = readableSet(p, d)
 	case p.ReadAll:
 		scope = nil // every chat
 	default:
@@ -377,11 +422,24 @@ func (h *handlers) searchMessages(ctx context.Context, _ *mcp.CallToolRequest, i
 		}
 		scope = slices.Clone(p.ReadAllow)
 	}
+	if d != nil {
+		if res := h.execute(ctx, d); res != nil {
+			return res, SearchMessagesOut{}, nil
+		}
+		if len(scope) == 0 {
+			out := SearchMessagesOut{Messages: []MessageOut{}, Note: noChatsNote(p)}
+			text := "0 result(s), newest first:\n\n"
+			if out.Note != "" {
+				text = "0 result(s).\n\n" + out.Note + "\n"
+			}
+			return withDecision(untrustedTextResult(text), d), out, nil
+		}
+	}
 	limit := clampLimit(in.Limit, defaultSearchLimit, maxSearchLimit)
 	msgs, err := h.d.Store.SearchMessages(ctx, query, scope, limit)
 	if err != nil {
 		h.d.Log.Error().Err(err).Msg("search messages")
-		return errResult("search failed"), SearchMessagesOut{}, nil
+		return withDecision(errResult("search failed"), d), SearchMessagesOut{}, nil
 	}
 	msgs, _ = keepRetained(msgs, retentionCutoff(p, time.Now()))
 	out := SearchMessagesOut{Messages: []MessageOut{}}
@@ -394,7 +452,7 @@ func (h *handlers) searchMessages(ctx context.Context, _ *mcp.CallToolRequest, i
 		out.Messages = append(out.Messages, messageOut(m))
 		renderMessage(&b, m, true)
 	}
-	return untrustedTextResult(b.String()), out, nil
+	return withDecision(untrustedTextResult(b.String()), d), out, nil
 }
 
 func countReadable(p policy.Policy, msgs []store.Message) int {

@@ -79,8 +79,19 @@ INSERT INTO warded_messages_fts (warded_messages_fts) VALUES ('optimize');
 `,
 }
 
-// schemaVersion is the schema version this build migrates to.
+// schemaVersion is the schema version this build migrates every database
+// to.
 var schemaVersion = len(migrations)
+
+// AuthorityVersion is the version of the opt-in per-agent permission
+// schema. migrate never creates it: authstore.Enable does, for an install
+// whose user turns per-agent permissions on, so a database that never
+// opted in stays at schemaVersion, byte for byte, and older builds keep
+// opening it. They refuse an opted-in database with the message below.
+const AuthorityVersion = 3
+
+// maxKnownVersion is the newest schema version this build opens.
+var maxKnownVersion = AuthorityVersion
 
 func (s *Store) migrate(ctx context.Context) error {
 	tx, err := s.DB.BeginTx(ctx, nil) // _txlock=immediate: serialises concurrent openers
@@ -104,8 +115,8 @@ func (s *Store) migrate(ctx context.Context) error {
 	case err != nil:
 		return err
 	}
-	if v > schemaVersion {
-		return fmt.Errorf("store: database schema version %d is newer than this build supports (%d)", v, schemaVersion)
+	if v > maxKnownVersion {
+		return fmt.Errorf("store: database schema version %d is newer than this build supports (%d)", v, maxKnownVersion)
 	}
 	for ; v < len(migrations); v++ {
 		if _, err := tx.ExecContext(ctx, migrations[v]); err != nil {

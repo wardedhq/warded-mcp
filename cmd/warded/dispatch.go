@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
+
+	"github.com/wardedhq/warded-mcp/internal/authcli"
 )
 
 // Exit codes.
@@ -21,6 +24,17 @@ func (e usageError) Error() string { return e.msg }
 
 func usagef(format string, a ...any) error { return usageError{msg: fmt.Sprintf(format, a...)} }
 
+// exitStatus makes run exit with code (the status of the gateway that
+// `warded agent run` fronted, or of `evidence verify`).
+type exitStatus struct {
+	code int
+	err  error
+}
+
+func (e exitStatus) Error() string { return e.err.Error() }
+
+func (e exitStatus) Unwrap() error { return e.err }
+
 type command struct {
 	name    string
 	args    string
@@ -36,6 +50,10 @@ func commands() []command {
 		{"chats", "[query]", "list chats and their IDs to build allowlists (terminal only)", cmdChats},
 		{"status", "", "show configuration and health (no message contents)", cmdStatus},
 		{"audit", "[n]", "show the last n audit log entries (terminal only)", cmdAudit},
+		{"owner", "<subcommand>", "the identity that signs agent permissions (terminal only)", cmdOwner},
+		{"agent", "<subcommand>", "AI agent keys and their permissions (terminal only, except agent run)", cmdAgent},
+		{"agreement", "<subcommand>", "Warded agreements your agents may accept or act under (terminal only)", cmdAgreement},
+		{"evidence", "<subcommand>", "export or re-check the gateway's decision records", cmdEvidence},
 		{"logout", "", "unlink this device from WhatsApp (terminal only)", cmdLogout},
 		{"reset", "", "delete the database and the master key (terminal only)", cmdReset},
 		{"version", "", "print the version", cmdVersion},
@@ -68,6 +86,11 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Policy subcommands:")
 	for _, l := range policyUsageLines {
 		fmt.Fprintf(w, "  warded policy %s\n", l)
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Per-agent permissions (optional; off unless you turn them on):")
+	for _, l := range append(slices.Clone(authcli.OwnerUsage), authcli.AgentUsage...) {
+		fmt.Fprintf(w, "  %s\n", l)
 	}
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "With no command and a non-terminal stdin, warded runs `serve`.")
@@ -105,6 +128,10 @@ func run(ctx context.Context, c *cli, args []string) int {
 	var ue usageError
 	if errors.As(err, &ue) {
 		return exitUsage
+	}
+	var es exitStatus
+	if errors.As(err, &es) && es.code != exitOK {
+		return es.code
 	}
 	return exitError
 }

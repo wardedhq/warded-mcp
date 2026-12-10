@@ -11,6 +11,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"time"
 
 	"golang.org/x/term"
 
@@ -45,6 +46,33 @@ type cli struct {
 	// an agent driving the terminal could otherwise hide the display
 	// (unset DISPLAY) to get the code printed where it can read it.
 	terminalFallback bool
+
+	// secretStore opens the credential-store item of a variable-length
+	// secret (owner and agent keys; tests inject an in-memory store).
+	secretStore func(account string) keystore.SecretStore
+	// now and rand are the clock and the random source of the per-agent
+	// permission commands (nil: time.Now and crypto/rand).
+	now  func() time.Time
+	rand io.Reader
+	// loc is the time zone the per-agent permission commands show times
+	// in (nil: the local one).
+	loc *time.Location
+}
+
+// clock returns the current time.
+func (c *cli) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+// random returns the random source.
+func (c *cli) random() io.Reader {
+	if c.rand != nil {
+		return c.rand
+	}
+	return rand.Reader
 }
 
 func newOSCLI() *cli {
@@ -58,6 +86,7 @@ func newOSCLI() *cli {
 		keyStore:         keystore.NewFor,
 		approve:          confirm.New().ApproveWithDialog,
 		terminalFallback: terminalApprovalBuild && runtime.GOOS != "darwin" && runtime.GOOS != "windows",
+		secretStore:      platformSecret,
 	}
 }
 
@@ -139,11 +168,16 @@ const approvalTitle = "warded: approve this security change?"
 // back to a terminal code, with a warning that this is not a protection
 // against local programs.
 func (c *cli) approveWidening(ctx context.Context, body string) error {
+	return c.approveTitled(ctx, approvalTitle, body)
+}
+
+// approveTitled is approveWidening with a dialog title of the caller's.
+func (c *cli) approveTitled(ctx context.Context, title, body string) error {
 	if c.approve == nil {
 		return errors.New("no way to ask for approval is available; nothing was changed")
 	}
 	fmt.Fprintln(c.out, "\nA system dialog has opened: read the change there and type the code it shows.")
-	err := c.approve(ctx, approvalTitle, body)
+	err := c.approve(ctx, title, body)
 	switch {
 	case err == nil:
 		return nil

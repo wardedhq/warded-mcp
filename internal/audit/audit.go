@@ -28,6 +28,21 @@ const (
 	KindUnpaired      = "device.unpaired"
 )
 
+// Kinds of per-agent permission entries (M5). They are only written once
+// an install opted in (the authority schema exists), so a database used
+// only without per-agent permissions keeps the kinds above, and an older
+// build, which refuses the opted-in schema version first, never meets
+// them.
+const (
+	// KindAuthorityChanged is written with every change of the authority
+	// tables, in the same transaction; their MAC is bound to its seq.
+	KindAuthorityChanged = "authority.changed"
+	// KindAuthorityDenied records a gated call refused (rate-capped).
+	KindAuthorityDenied = "authority.denied"
+	KindAgentAdded      = "agent.added"
+	KindAgentRevoked    = "agent.revoked"
+)
+
 // ErrTampered means the chain does not verify.
 var ErrTampered = errors.New("audit: log chain verification failed")
 
@@ -78,3 +93,10 @@ func (l *Log) CountSince(ctx context.Context, kind string, since time.Time) (int
 
 // Tail returns the last n entries, newest first.
 func (l *Log) Tail(ctx context.Context, n int) ([]Entry, error) { return l.tail(ctx, n) }
+
+// Since returns the entries of kinds starting with prefix written at or
+// after since, oldest first (evidence export). Entries are returned as
+// stored; Verify checks the chain.
+func (l *Log) Since(ctx context.Context, prefix string, since time.Time) ([]Entry, error) {
+	return l.since(ctx, prefix, since)
+}

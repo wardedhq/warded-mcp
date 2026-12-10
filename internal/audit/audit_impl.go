@@ -45,6 +45,11 @@ var knownKinds = map[string]struct{}{
 	KindPolicyChanged: {},
 	KindPaired:        {},
 	KindUnpaired:      {},
+
+	KindAuthorityChanged: {},
+	KindAuthorityDenied:  {},
+	KindAgentAdded:       {},
+	KindAgentRevoked:     {},
 }
 
 // appendMu serializes appends within the process; the IMMEDIATE transaction
@@ -281,6 +286,32 @@ func (l *Log) tail(ctx context.Context, n int) ([]Entry, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("audit: tail: %w", err)
+	}
+	return out, nil
+}
+
+func (l *Log) since(ctx context.Context, prefix string, since time.Time) ([]Entry, error) {
+	rows, err := l.st.DB.QueryContext(ctx,
+		`SELECT seq, ts, kind, detail, mac FROM warded_audit WHERE ts >= ? AND substr(kind, 1, ?) = ? ORDER BY seq`,
+		since.UnixNano(), len(prefix), prefix)
+	if err != nil {
+		return nil, fmt.Errorf("audit: read: %w", err)
+	}
+	defer rows.Close()
+	var out []Entry
+	for rows.Next() {
+		var (
+			e  Entry
+			ts int64
+		)
+		if err := rows.Scan(&e.Seq, &ts, &e.Kind, &e.Detail, &e.MAC); err != nil {
+			return nil, fmt.Errorf("audit: read: %w", err)
+		}
+		e.Time = time.Unix(0, ts)
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("audit: read: %w", err)
 	}
 	return out, nil
 }

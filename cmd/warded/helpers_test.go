@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"regexp"
 )
@@ -19,7 +20,10 @@ var codeRe = regexp.MustCompile(`type the code (\d{4})`)
 func (c *codeEcho) Write(p []byte) (int, error) {
 	n, err := c.w.Write(p)
 	if m := codeRe.FindSubmatch(p); m != nil {
-		go func() { _, _ = c.reply.Write(append(m[1], '\n')) }()
+		// Copy the code: the caller may reuse p once Write returns (fmt
+		// does), and appending to m[1] would write into p.
+		line := append(bytes.Clone(m[1]), '\n')
+		go func() { _, _ = c.reply.Write(line) }()
 	}
 	return n, err
 }

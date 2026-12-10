@@ -79,6 +79,10 @@ func summary(d Draft) string {
 
 	var b strings.Builder
 	b.WriteString("Send this WhatsApp message?\n\n")
+	if d.Authority != nil {
+		b.WriteString(authorityLine(*d.Authority))
+		b.WriteString("\n\n")
+	}
 	fmt.Fprintf(&b, "Chat ID: %s\n", chatID)
 	if strings.HasSuffix(d.ChatJID, "@g.us") {
 		b.WriteString("Kind: GROUP (every member receives it)\n")
@@ -120,6 +124,52 @@ func summary(d Draft) string {
 	b.WriteString(messageClose + "\n")
 	fmt.Fprintf(&b, "Recipient (repeated): %s, chat ID %s; %d characters, %d line(s).", number, chatID, runes, lines)
 	return b.String()
+}
+
+// authorityLine renders the trusted line of a send gated by per-agent
+// permissions: "Requested by assistant · allowed by you until 10:00 ·
+// under your agreement "…" with Bob · this request expires in 4 min 50 s".
+func authorityLine(a Authority) string {
+	parts := []string{"Requested by " + displayName(a.Agent)}
+	if !a.Until.IsZero() {
+		parts = append(parts, "allowed by you until "+clockAt(a.Until, a.Now))
+	}
+	if a.Agreement != "" {
+		s := fmt.Sprintf("under your agreement \"%s\"", displayName(a.Agreement))
+		if a.With != "" {
+			s += " with " + displayName(a.With)
+		}
+		parts = append(parts, s)
+	}
+	if !a.Expires.IsZero() {
+		parts = append(parts, "this request expires in "+remaining(a.Expires.Sub(a.Now)))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// clockAt renders t in local time: the time of day when it is the same
+// day as now, the date and time otherwise.
+func clockAt(t, now time.Time) string {
+	t, now = t.Local(), now.Local()
+	if t.Year() == now.Year() && t.YearDay() == now.YearDay() {
+		return t.Format("15:04")
+	}
+	return t.Format("2006-01-02 15:04")
+}
+
+// remaining renders a short duration: "4 min 50 s", "4 min", "50 s".
+func remaining(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	m, s := int(d/time.Minute), int(d%time.Minute/time.Second)
+	switch {
+	case m > 0 && s > 0:
+		return fmt.Sprintf("%d min %d s", m, s)
+	case m > 0:
+		return fmt.Sprintf("%d min", m)
+	}
+	return fmt.Sprintf("%d s", s)
 }
 
 // elicitationMessage renders the summary for an MCP elicitation. Clients

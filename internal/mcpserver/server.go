@@ -56,7 +56,7 @@ func newServer(ctx context.Context, d Deps) (*mcp.Server, error) {
 		return nil, fmt.Errorf("mcpserver: load policy: %w", err)
 	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "warded", Title: "warded (WhatsApp)", Version: d.Version},
-		&mcp.ServerOptions{Instructions: instructions})
+		&mcp.ServerOptions{Instructions: instructions + requireInstructions(p)})
 	h := &handlers{d: d, pending: newPendingStore(), sendMu: make(chanMutex, 1)}
 	h.register(srv, p.WriteEnabled)
 	return srv, nil

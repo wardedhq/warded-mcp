@@ -79,3 +79,40 @@ func TestKeyringStoreMock(t *testing.T) {
 		t.Fatalf("Store with backend error: %v, want ErrUnavailable", err)
 	}
 }
+
+// TestKeyringSecretMock checks the secret encoding and limits through
+// go-keyring's in-memory mock provider.
+func TestKeyringSecretMock(t *testing.T) {
+	t.Setenv(InsecureCLIEnv, "1")
+	keyring.MockInit()
+	s := newPlatformSecret("owner-key:test")
+	if _, err := s.Load(); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Load empty: %v", err)
+	}
+	if err := s.Store(make([]byte, MaxSecretSize+1)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("oversized secret: %v", err)
+	}
+	b := []byte("owner item bytes")
+	if err := s.Store(b); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := keyring.Get(Service, "owner-key:test")
+	if err != nil || raw != encodeSecret(b) {
+		t.Fatalf("stored %q, %v", raw, err)
+	}
+	if got, err := s.Load(); err != nil || string(got) != string(b) {
+		t.Fatalf("Load = %q, %v", got, err)
+	}
+	if err := keyring.Set(Service, "owner-key:test", hex.EncodeToString(b)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Load(); err == nil {
+		t.Fatal("garbage accepted")
+	}
+	if err := s.Delete(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(); err != nil {
+		t.Fatalf("Delete missing: %v", err)
+	}
+}

@@ -56,6 +56,20 @@ for example:
 - anything written to stdout other than MCP JSON-RPC;
 - untrusted-content delimiters that third-party text can close or forge.
 
+With per-agent permissions turned on (`warded policy authority … require`),
+also:
+
+- an operation executed without a VALID result from the protocol verifier,
+  or with an owner or server that differs from the pinned ones;
+- a request bundle assembled from caller input (anything in the call other
+  than the signed request itself);
+- a signed request executed twice;
+- a confirmation prompt shown for a request that is refused;
+- the owner key loaded by `warded serve` or by `warded agent run`;
+- any MCP path that obtains, changes, enrolls or revokes a permission, a
+  status, an agreement or a key event;
+- message text in a decision record, a request bundle or an evidence pack.
+
 Out of scope:
 
 - limitations documented in THREAT_MODEL.md (same-user malware, credential
@@ -65,4 +79,10 @@ Out of scope:
   you granted it, when the human confirmation still worked as designed;
 - vulnerabilities in whatsmeow, the MCP Go SDK or other dependencies; please
   report those upstream (we still appreciate a heads-up);
-- issues requiring a modified build of warded.
+- issues requiring a modified build of warded;
+- the limits of per-agent permissions documented in THREAT_MODEL.md and
+  [docs/authority.md](docs/authority.md): programs running as the same
+  user acting within an agent's grants, records being the gateway's
+  declarations, retroactive revocation, chat identifiers in permissions
+  and packs, whole-file rollback of the database, and the owner key's lack
+  of rotation.

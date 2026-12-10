@@ -101,6 +101,12 @@ func TestSecretAccounts(t *testing.T) {
 	if got := OwnerAccountFor(dir, false); got != "owner-key:"+hash {
 		t.Errorf("owner account = %q, want the hash of the master account", got)
 	}
+	if got := OwnerNextAccountFor("/anything", true); got != "owner-key-next" {
+		t.Errorf("default candidate owner account = %q", got)
+	}
+	if got := OwnerNextAccountFor(dir, false); got != "owner-key-next:"+hash {
+		t.Errorf("candidate owner account = %q, want the hash of the master account", got)
+	}
 	if got := AgentAccountFor(dir, false, "a-1"); got != "agent-key:"+hash+":a-1" {
 		t.Errorf("agent account = %q", got)
 	}
@@ -128,6 +134,8 @@ func TestSecretLabel(t *testing.T) {
 	for account, want := range map[string]string{
 		"owner-key":             "warded owner identity",
 		"owner-key:0123":        "warded owner identity",
+		"owner-key-next":        "warded owner identity (next key)",
+		"owner-key-next:0123":   "warded owner identity (next key)",
 		"agent-key:assistant":   "warded agent key",
 		"agent-key:0123:reader": "warded agent key",
 		"other":                 "warded secret",

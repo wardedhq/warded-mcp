@@ -58,7 +58,7 @@ func (e *Env) AgentAdd(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		owner = o.DID()
+		owner = o.Issuer()
 	} else if err := e.ConfirmCode(lead); err != nil {
 		return err
 	}

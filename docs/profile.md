@@ -66,6 +66,19 @@ One root delegation per action, from the owner to the agent's `did:key`:
 - with `--agreement`: `agreements: [V]` and `counterparties`: the
   agreement's other participant.
 
+The owner is a `did:key`, or a `did:warded` identity (RFC-0002), either
+held here ([a rotatable owner](authority.md#a-rotatable-owner)) or pinned
+in DID-only mode. For a `did:warded` owner, every bundle the gateway
+builds carries all the owner's key events it holds, and step 5 judges
+each signature by them (RFC-0002 §7): the current key counts; a key that
+a rotation replaced without declaring it compromised still counts
+(`superseded`); a key declared compromised counts only for the
+statements a rotation sealed (`sealed`), and anything else it signed is
+INDETERMINATE (`E_KEY_COMPROMISED`); a key outside the identity's chain
+is `E_KEY_UNKNOWN`. Rotations, migrations and recoveries add no field to
+the delegations, the statuses or the requests: they are ordinary
+`warded/0.7` objects.
+
 ## Requests (what the agent signs)
 
 An RFC-0007 request per tool call, signed with the agent's key:
@@ -266,6 +279,8 @@ message.
 | Read set | at most 64 identifiers, aliases included |
 | Pending confirmations | 32 in all, 4 per agent |
 | Statuses in a request bundle | at most 32 |
+| Key events of a `did:warded` owner held here | at most 128 and 512 KiB (warnings from 96 and 256 KiB) |
+| Recovery codes of a state | 1 to 8, 1 to all of them needed (3 and 2 by default) |
 
 ## Records
 

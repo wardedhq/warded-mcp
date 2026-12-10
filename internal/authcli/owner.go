@@ -46,6 +46,16 @@ func (e *Env) openSigner(ctx context.Context) (*signer, error) {
 	if !enabled || snap.Owner() == "" {
 		return nil, errors.New("no owner identity is set up yet: run `warded owner init` (or `warded agent add NAME`) first")
 	}
+	if snap, err = e.resolveCeremony(ctx, as, snap); err != nil { // W1
+		return nil, err
+	}
+	if snap.OwnerMode() == authstore.OwnerModeWarded {
+		o, _, err := e.wardedOwner(snap) // W2–W6
+		if err != nil {
+			return nil, err
+		}
+		return &signer{as: as, snap: snap, owner: o}, nil
+	}
 	if snap.OwnerMode() != authstore.OwnerModeKey {
 		return nil, fmt.Errorf("your owner identity is external (%s): this computer cannot sign for it. "+
 			"Sign permissions with your own tool and add them with `warded agent enroll`", snap.Owner())
@@ -58,8 +68,8 @@ func (e *Env) openSigner(ctx context.Context) (*signer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load the owner identity: %w", err)
 	}
-	if o.DID() != snap.Owner() {
-		return nil, fmt.Errorf("the owner identity in your keychain (%s) is not this gateway's owner (%s)", o.DID(), snap.Owner())
+	if o.Issuer() != snap.Owner() {
+		return nil, fmt.Errorf("the owner identity in your keychain (%s) is not this gateway's owner (%s)", o.Issuer(), snap.Owner())
 	}
 	if err := o.Sync(snap, e.now().Unix()); err != nil {
 		if errors.Is(err, ownerkey.ErrLogBehind) {
@@ -97,35 +107,81 @@ func pinRows(owner, mode, gateway string) func(*authstore.Tx) error {
 	}
 }
 
-// OwnerInit runs `warded owner init [--did DID] [--replace]`.
-func (e *Env) OwnerInit(ctx context.Context, args []string) error {
-	var did string
-	replace := false
+// initOpts are the options of `owner init`.
+type initOpts struct {
+	counts
+	did, kel        string
+	replace, warded bool
+}
+
+func parseInit(args []string) (initOpts, error) {
+	var o initOpts
+	usage := usagef("usage: warded owner init [--did DID | --warded [--codes N] [--threshold M] [--kel FILE]] [--replace]")
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
-		case "--did":
+		case "--did", "--kel":
 			if i+1 >= len(args) {
-				return usagef("--did needs a DID")
+				return o, usagef("%s needs a value", args[i])
+			}
+			if args[i] == "--did" {
+				o.did = args[i+1]
+			} else {
+				o.kel = args[i+1]
 			}
 			i++
-			did = args[i]
 		case "--replace":
-			replace = true
+			o.replace = true
+		case "--warded":
+			o.warded = true
+		case "--codes", "--threshold":
+			n, err := parseCount(args, i)
+			if err != nil {
+				return o, err
+			}
+			if args[i] == "--codes" {
+				o.n, o.codesSet = n, true
+			} else {
+				o.m, o.thresholdSet = n, true
+			}
+			i++
 		default:
-			return usagef("usage: warded owner init [--did DID] [--replace]")
+			return o, usage
 		}
 	}
-	if did != "" {
-		if _, err := identity.ValidateDIDKey(did); err != nil && !identity.IsDIDWarded(did) {
-			return usagef("%q is neither a did:key nor a did:warded identity", did)
+	switch {
+	case o.did != "" && o.warded:
+		return o, usagef("--did pins an identity held elsewhere; --warded creates one here: choose one")
+	case !o.warded && (o.codesSet || o.thresholdSet || o.kel != ""):
+		return o, usagef("--codes, --threshold and --kel go with --warded")
+	case o.did != "":
+		if _, err := identity.ValidateDIDKey(o.did); err != nil && !identity.IsDIDWarded(o.did) {
+			return o, usagef("%q is neither a did:key nor a did:warded identity", o.did)
 		}
 	}
+	if o.warded {
+		if _, _, err := o.resolve(3, 2); err != nil {
+			return o, err
+		}
+	}
+	return o, nil
+}
+
+// OwnerInit runs `warded owner init [--did DID | --warded ...] [--replace]`.
+func (e *Env) OwnerInit(ctx context.Context, args []string) error {
+	o, err := parseInit(args)
+	if err != nil {
+		return err
+	}
+	did, replace := o.did, o.replace
 	as, err := e.authStore()
 	if err != nil {
 		return err
 	}
 	snap, _, err := e.snapshot(ctx, as)
 	if err != nil {
+		return err
+	}
+	if snap, err = e.resolveCeremony(ctx, as, snap); err != nil { // W1
 		return err
 	}
 	old := snap.Owner()
@@ -136,8 +192,14 @@ func (e *Env) OwnerInit(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if _, ok := snap.PendingRotation(); ok {
+		return ownerkey.ErrRotationPending
+	}
 	if did != "" {
 		return e.pinDID(ctx, as, snap, did, g)
+	}
+	if o.warded {
+		return e.ownerInitWarded(ctx, as, snap, g, replace, o.counts, o.kel)
 	}
 	_, err = e.ensureLocalOwner(ctx, as, snap, g, replace, "")
 	return err
@@ -206,7 +268,10 @@ func (e *Env) ensureLocalOwner(ctx context.Context, as *authstore.Store, snap *a
 	ss := e.ownerSecret()
 	existing, err := ownerkey.Open(ss)
 	switch {
-	case err == nil && existing.DID() == old && snap.OwnerMode() == authstore.OwnerModeKey:
+	case err == nil && existing.Warded():
+		return nil, fmt.Errorf("your keychain holds the did:warded owner %s from an earlier install: reuse it with "+
+			"`warded owner init --warded`, or remove it with `warded reset --forget-owner`", existing.Issuer())
+	case err == nil && existing.Issuer() == old && snap.OwnerMode() == authstore.OwnerModeKey:
 		e.printf("%s is already the owner of this gateway.\n", old)
 		return existing, nil
 	case err != nil && !errors.Is(err, ownerkey.ErrNoOwner):
@@ -230,7 +295,7 @@ func (e *Env) ensureLocalOwner(ctx context.Context, as *authstore.Store, snap *a
 	o := existing
 	if o != nil {
 		e.printf("An owner identity from an earlier install is in your keychain (%s, %d revoked permissions).\n",
-			o.DID(), len(o.Item().Revoked))
+			o.Issuer(), len(o.Item().Revoked))
 		e.println("Reuse it? Its revoked permissions stay revoked.")
 		if !replace || old == "" {
 			reuse := "To reuse it"
@@ -267,7 +332,7 @@ func (e *Env) ensureLocalOwner(ctx context.Context, as *authstore.Store, snap *a
 	}
 	s := &signer{as: as, snap: snap, owner: o}
 	err = e.commit(ctx, s, "owner pinned (key in the keychain)", nil, func(tx *authstore.Tx) error {
-		if err := pinRows(o.DID(), authstore.OwnerModeKey, g)(tx); err != nil {
+		if err := pinRows(o.Issuer(), authstore.OwnerModeKey, g)(tx); err != nil {
 			return err
 		}
 		return dropOwnerDelegations(tx, old)
@@ -276,9 +341,9 @@ func (e *Env) ensureLocalOwner(ctx context.Context, as *authstore.Store, snap *a
 		return nil, err
 	}
 	if existing != nil {
-		e.printf("Reusing your owner identity %s. Its key stays in your keychain and is used only by terminal commands.\n", o.DID())
+		e.printf("Reusing your owner identity %s. Its key stays in your keychain and is used only by terminal commands.\n", o.Issuer())
 	} else {
-		e.printf("Created your owner identity %s. Its key stays in your keychain and is used only by terminal commands.\n", o.DID())
+		e.printf("Created your owner identity %s. Its key stays in your keychain and is used only by terminal commands.\n", o.Issuer())
 	}
 	e.printf("This gateway's identity is %s.\n", g)
 	return o, nil
@@ -311,8 +376,12 @@ func (e *Env) OwnerShow(ctx context.Context, args []string) error {
 		return err
 	}
 	where := "key in your keychain; terminal commands only"
-	if snap.OwnerMode() == authstore.OwnerModeDID {
+	capacity := ownerkey.Capacity
+	switch snap.OwnerMode() {
+	case authstore.OwnerModeDID:
 		where = "external identity; this computer holds no key for it"
+	case authstore.OwnerModeWarded:
+		where, capacity = "rotatable; its key in your keychain; terminal commands only", ownerkey.CapacityV2
 	}
 	now := e.now()
 	e.printf("Owner:                 %s (%s)\n", snap.Owner(), where)
@@ -320,8 +389,17 @@ func (e *Env) OwnerShow(ctx context.Context, args []string) error {
 	if c := snap.Gateway(); c != "" && c != g {
 		e.printf("WARNING:               the stored gateway identity %s does not match this install's\n", c)
 	}
+	if snap.OwnerMode() == authstore.OwnerModeWarded {
+		e.wardedShow(snap, now)
+	}
 	e.printf("Signing log:           %d entries\n", len(snap.Log))
-	e.printf("Unexpired permissions: %d of %d\n", len(ownerkey.Unexpired(snap, now.Unix())), ownerkey.Capacity)
+	unexpired := 0
+	for _, l := range ownerkey.Unexpired(snap, now.Unix()) {
+		if d, ok := snap.Delegation(l.ObjectID); !ok || d.Issuer == snap.Owner() {
+			unexpired++
+		}
+	}
+	e.printf("Unexpired permissions: %d of %d\n", unexpired, capacity)
 	if due, agent, ok := renewalDue(snap, now); ok {
 		e.printf("Next renewal due:      %s (permission of %s)\n", due.In(e.loc()).Format("2006-01-02 15:04"), agent)
 	} else {
@@ -461,6 +539,9 @@ func (e *Env) OwnerKELImport(ctx context.Context, args []string) error {
 	owner := snap.Owner()
 	if owner == "" || !identity.IsDIDWarded(owner) {
 		return errors.New("key events are only needed for a did:warded owner: pin one first with `warded owner init --did DID`")
+	}
+	if snap.OwnerMode() == authstore.OwnerModeWarded {
+		return errKELImportWarded
 	}
 	if snap.OwnerMode() != authstore.OwnerModeDID {
 		return fmt.Errorf("key events are imported only for an external owner (DID-only mode), and %s is not one "+

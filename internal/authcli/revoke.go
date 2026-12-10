@@ -337,12 +337,12 @@ func (e *Env) AgentRevoke(ctx context.Context, args []string) error {
 	if deleteErr != nil {
 		return deleteErr
 	}
-	if snap.OwnerMode() != authstore.OwnerModeKey && len(revoke) > 0 {
+	if snap.OwnerMode() == authstore.OwnerModeDID && len(revoke) > 0 {
 		e.printf("Your owner identity is external (%s): this computer cannot sign the revocation. %s is disabled here "+
 			"and its key is deleted, so this gateway refuses it now. To revoke it everywhere, sign a status revoking these ids "+
 			"with your own tool, and add it here with `warded status add FILE`:\n", snap.Owner(), r.name)
 		e.printf("  %s\n", strings.Join(revoke, "  "))
-	} else if snap.OwnerMode() != authstore.OwnerModeKey {
+	} else if snap.OwnerMode() == authstore.OwnerModeDID {
 		e.printf("%s is disabled here and its key is deleted. It held no permission in force: there is nothing to "+
 			"revoke elsewhere.\n", r.name)
 	}
@@ -364,11 +364,24 @@ func maxConsentAge(snap *authstore.Snapshot, ids []string) int64 {
 
 // signRevocation signs R = {active: [], revoked: ids}, writes it to the
 // status file, and runs the end-of-command renewal (active ids only). It
-// does nothing for an external owner.
+// does nothing for an external owner. For a did:warded owner held here,
+// the preflight W1–W6 runs first.
 func (e *Env) signRevocation(ctx context.Context, as *authstore.Store, mode string, r revokeArgs, a authstore.Agent,
 	revoke []string, rows []authstore.Revoked) error {
-	if mode != authstore.OwnerModeKey {
+	if mode != authstore.OwnerModeKey && mode != authstore.OwnerModeWarded {
 		return nil
+	}
+	if mode == authstore.OwnerModeWarded {
+		snap, err := as.Snapshot(ctx)
+		if err != nil {
+			return explainTamper(err)
+		}
+		if snap, err = e.resolveCeremony(ctx, as, snap); err != nil { // W1
+			return fmt.Errorf("%s is disabled here, but its revocation cannot be signed: %w", r.name, err)
+		}
+		if _, _, err := e.wardedOwner(snap); err != nil { // W2–W6
+			return fmt.Errorf("%s is disabled here, but its revocation cannot be signed: %w", r.name, err)
+		}
 	}
 	behind := func() error {
 		return fmt.Errorf("refusing to sign: this database's owner signing log is older than the one recorded in your "+
@@ -381,6 +394,14 @@ func (e *Env) signRevocation(ctx context.Context, as *authstore.Store, mode stri
 		return fmt.Errorf("%s is disabled here, but the owner identity cannot be loaded to sign its revocation (%w); "+
 			"see docs/authority.md#recovery", r.name, err)
 	}
+	if snap, err := as.Snapshot(ctx); err == nil {
+		// Only the owner's own delegations count against its keychain item
+		// (after `owner migrate`, the agent may also hold the old owner's).
+		rows = slices.DeleteFunc(slices.Clone(rows), func(row authstore.Revoked) bool {
+			d, ok := snap.Delegation(row.ID)
+			return ok && d.Issuer != snap.Owner()
+		})
+	}
 	if err := o.RecordRevoked(rows, now.Unix()); err != nil {
 		return fmt.Errorf("%s is disabled here, but the keychain could not record the revoked permissions: %w", r.name, err)
 	}
@@ -388,8 +409,8 @@ func (e *Env) signRevocation(ctx context.Context, as *authstore.Store, mode stri
 	if err != nil {
 		return explainTamper(err)
 	}
-	if o.DID() != snap.Owner() {
-		return fmt.Errorf("the owner identity in your keychain (%s) is not this gateway's owner (%s)", o.DID(), snap.Owner())
+	if o.Issuer() != snap.Owner() {
+		return fmt.Errorf("the owner identity in your keychain (%s) is not this gateway's owner (%s)", o.Issuer(), snap.Owner())
 	}
 	if err := o.Sync(snap, now.Unix()); err != nil {
 		if errors.Is(err, ownerkey.ErrLogBehind) {
@@ -401,7 +422,7 @@ func (e *Env) signRevocation(ctx context.Context, as *authstore.Store, mode stri
 	var objs []ownerkey.Signed
 	var revocation ownerkey.Signed
 	if len(revoke) > 0 {
-		if revocation, err = o.SignStatus(authority.Status{Issuer: o.DID(), IssuedAt: ownerkey.Timestamp(now), Active: []string{},
+		if revocation, err = o.SignStatus(authority.Status{Issuer: o.Issuer(), IssuedAt: ownerkey.Timestamp(now), Active: []string{},
 			Revoked: revoke}); err != nil {
 			return err
 		}

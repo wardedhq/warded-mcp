@@ -10,8 +10,11 @@
 # It builds warded-demo, checks its transcript (--check) and keeps its
 # files (--out). checks.tsv lists every agreement file and request bundle
 # the demo wrote, with the verdict and error code that the protocol
-# module's verifier gave inside the demo. Each of them is then verified
-# again with:
+# module's verifier gave inside the demo. The tests of did:warded owners
+# (TestWardedCrosscheckFiles, run with WARDED_CROSSCHECK_OUT) write a
+# second checks.tsv: the key event logs (owner-kel.json) of owners that
+# the gateway created, rotated and migrated to, with request bundles signed
+# under them. Each of these files is then verified again with:
 #   - warded-verify, the Go reference verifier, built from the protocol
 #     module that go.mod pins (no other module);
 #   - the TypeScript reference verifier, when WARDED_REPO names a checkout
@@ -29,6 +32,7 @@ cd "$root"
 go build -trimpath -o "$tmp/warded-demo" ./cmd/warded-demo
 go build -trimpath -o "$tmp/warded-verify" github.com/wardedhq/warded/protocol/cmd/warded-verify
 "$tmp/warded-demo" --check --out "$tmp/files"
+WARDED_CROSSCHECK_OUT="$tmp/owner" go test -count=1 -run '^TestWardedCrosscheckFiles$' ./cmd/warded >/dev/null
 
 ts=
 if [ -n "${WARDED_REPO:-}" ]; then
@@ -59,10 +63,12 @@ answer() {
 	}
 }
 
-cd "$tmp/files"
 tab=$(printf '\t')
 n=0
 failed=0
+# check verifies every file that "$1/checks.tsv" lists.
+check() {
+cd "$1"
 while IFS=$tab read -r kind at owner server file verdict code || [ -n "${kind:-}" ]; do
 	case $kind in '' | '#'*) continue ;; esac
 	case $verdict in
@@ -73,6 +79,7 @@ while IFS=$tab read -r kind at owner server file verdict code || [ -n "${kind:-}
 	want="$verdict $code $status"
 	case $kind in
 	verify | verify-request) set -- "$kind" --at "$at" ;;
+	keys) set -- keys ;;
 	*)
 		echo "demo-crosscheck: unknown check $kind in checks.tsv" >&2
 		exit 1
@@ -98,17 +105,20 @@ while IFS=$tab read -r kind at owner server file verdict code || [ -n "${kind:-}
 	done
 	n=$((n + 1))
 done <checks.tsv
+}
+check "$tmp/files"
+check "$tmp/owner"
 
 if [ "$n" -eq 0 ]; then
 	echo "demo-crosscheck: checks.tsv lists nothing" >&2
 	exit 1
 fi
 if [ "$failed" -ne 0 ]; then
-	echo "demo-crosscheck: a verifier disagrees with the demo (see above)" >&2
+	echo "demo-crosscheck: a verifier disagrees with the demo or the tests (see above)" >&2
 	exit 1
 fi
 if [ -n "$ts" ]; then
-	echo "demo-crosscheck: $n files; the Go and TypeScript reference verifiers agree with the demo."
+	echo "demo-crosscheck: $n files; the Go and TypeScript reference verifiers agree with the demo and the tests."
 else
-	echo "demo-crosscheck: $n files; the Go reference verifier agrees with the demo (TypeScript skipped)."
+	echo "demo-crosscheck: $n files; the Go reference verifier agrees with the demo and the tests (TypeScript skipped)."
 fi

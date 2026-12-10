@@ -101,7 +101,7 @@ func (e *Env) AgentConsent(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	owner := s.owner.DID()
+	owner := s.owner.Issuer()
 	roles := h.rolesOf(owner)
 	if len(roles) == 0 {
 		return fmt.Errorf("your owner identity is not a participant of %s", h.title())

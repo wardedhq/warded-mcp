@@ -234,8 +234,8 @@ func (e *Env) AgentGrant(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		others := h.others(s.owner.DID())
-		if len(h.rolesOf(s.owner.DID())) == 0 || len(others) != 1 || len(h.participants) != 2 {
+		others := h.others(s.owner.Issuer())
+		if len(h.rolesOf(s.owner.Issuer())) == 0 || len(others) != 1 || len(h.participants) != 2 {
 			return fmt.Errorf("a permission can be bound only to an agreement between you and one other participant; "+
 				"%s has %d participants", h.title(), len(h.participants))
 		}
@@ -306,7 +306,7 @@ func (e *Env) AgentGrant(ctx context.Context, args []string) error {
 		if len(x.res) == 0 {
 			continue
 		}
-		d, err := e.newDelegation(s.owner.DID(), a.DID, g0, x.action, x.res, now, end, maxAge)
+		d, err := e.newDelegation(s.owner.Issuer(), a.DID, g0, x.action, x.res, now, end, maxAge)
 		if err != nil {
 			return err
 		}
@@ -331,7 +331,7 @@ func (e *Env) AgentGrant(ctx context.Context, args []string) error {
 	// earlier command stopped after recording them) go in this status too.
 	pending := s.owner.PendingRevoked(s.snap, now.Unix(), revokedIDs...)
 	revokedIDs = append(revokedIDs, pending...)
-	status, err := s.owner.SignStatus(authority.Status{Issuer: s.owner.DID(), IssuedAt: ownerkey.Timestamp(now),
+	status, err := s.owner.SignStatus(authority.Status{Issuer: s.owner.Issuer(), IssuedAt: ownerkey.Timestamp(now),
 		Active: active, Revoked: nonNil(revokedIDs)})
 	if err != nil {
 		return err
@@ -339,7 +339,8 @@ func (e *Env) AgentGrant(ctx context.Context, args []string) error {
 	// Diagnostics only (MD2): each new delegation must check VALID and
 	// fresh with that status, or nothing is released.
 	for _, o := range objs {
-		res, err := verifier.CheckLink(o.Bytes, [][]byte{status.Bytes}, nil, ownerkey.Timestamp(now))
+		res, err := verifier.CheckLink(o.Bytes, [][]byte{status.Bytes}, heldEnvelopes(s.snap, s.owner.Issuer()),
+			ownerkey.Timestamp(now))
 		if err != nil || res.Verdict != verifier.Valid || res.DelegationRevocation == nil || *res.DelegationRevocation != "fresh" {
 			return fmt.Errorf("internal error: the new permission does not check (%s %s); nothing was released",
 				res.Verdict, deref(res.Error))
@@ -561,7 +562,7 @@ func (e *Env) refresh(ctx context.Context, s *signer, a authstore.Agent) error {
 		end := c.old.end()
 		maxAge := min(durSecs(c.old.MaxAge), end.Sub(now))
 		maxAge = max(maxAge, profile.MinMaxAge)
-		d, err := e.newDelegation(s.owner.DID(), a.DID, g0, c.old.Row.Action, c.res, now, end, maxAge)
+		d, err := e.newDelegation(s.owner.Issuer(), a.DID, g0, c.old.Row.Action, c.res, now, end, maxAge)
 		if err != nil {
 			return err
 		}
@@ -581,7 +582,7 @@ func (e *Env) refresh(ctx context.Context, s *signer, a authstore.Agent) error {
 		active = append(active, o.ID)
 	}
 	pending := s.owner.PendingRevoked(s.snap, now.Unix(), revoked...)
-	status, err := s.owner.SignStatus(authority.Status{Issuer: s.owner.DID(), IssuedAt: ownerkey.Timestamp(now),
+	status, err := s.owner.SignStatus(authority.Status{Issuer: s.owner.Issuer(), IssuedAt: ownerkey.Timestamp(now),
 		Active: active, Revoked: append(revoked, pending...)})
 	if err != nil {
 		return err
@@ -631,7 +632,14 @@ type capacityError struct{ full *ownerkey.FullError }
 func (c capacityError) Error() string {
 	return fmt.Sprintf("%d permissions have not ended yet (in force or revoked, on this computer or one whose owner "+
 		"identity you reused), the most your owner identity can track; nothing was signed. The next one ends at %s: "+
-		"try again then", ownerkey.Capacity, c.full.Next.UTC().Format("2006-01-02 15:04 UTC"))
+		"try again then", c.capacity(), c.full.Next.UTC().Format("2006-01-02 15:04 UTC"))
+}
+
+func (c capacityError) capacity() int {
+	if c.full.Capacity == 0 {
+		return ownerkey.Capacity
+	}
+	return c.full.Capacity
 }
 
 func (c capacityError) Unwrap() error { return c.full }

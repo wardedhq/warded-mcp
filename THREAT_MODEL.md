@@ -87,6 +87,7 @@ With per-agent permissions (Warded `warded/0.7`, off by default, see
 | The master key                | Decrypts all of the above.                                                       |
 | The audit log                 | Your record of what was sent and when the policy changed.                        |
 | The owner key (opt-in)        | Signs permissions, consents and statuses in your name, for any gateway and any agreement. |
+| Recovery codes (opt-in)       | For a `did:warded` owner held here: enough codes of the current state rotate its key, or take control of it again; enough codes of an earlier state can fork it. |
 | Agent keys (opt-in)           | Each signs requests within its agent's permissions.                              |
 | The gateway identity G        | Derived from the master key; permissions are valid for this gateway only. It signs nothing. |
 | Permission data               | Permissions, statuses, agreements, the owner signing log and the enrolled agents: they decide what each agent may do. |
@@ -244,8 +245,56 @@ Cases:
   statuses that entered through its CLI, so using them here also needs
   your user account. Recovery: `warded reset --forget-owner`, a new owner,
   and telling everyone who holds agreements you accepted
-  ([docs/authority.md](docs/authority.md#recovery)). A `did:warded` owner
-  (DID-only mode) supports key rotation.
+  ([docs/authority.md](docs/authority.md#recovery)). A `did:warded` owner,
+  held here (`warded owner init --warded`, or `warded owner migrate`) or
+  pinned in DID-only mode, supports key rotation.
+- **A stolen owner key (`did:warded` held here).** Rotations are hard by
+  default: the old key is declared compromised, and only the permissions
+  and statuses the rotation seals keep counting, so whatever the thief
+  signed stops counting for everyone who holds the new key events.
+  `warded owner rotate --compromised` and `warded owner recover` seal only
+  what a copy of the signing log kept off this computer confirms (`--log`):
+  without one, earlier grants stop counting too and must be signed again.
+  Residual risks: the thief can sign statuses that revoke, for good, the
+  permissions the stolen key signed (denial of service, not a grant of
+  authority); and whoever holds older bundles without the new key events
+  still counts what the thief signed until they get them
+  (`owner-kel.json`, sent after every ceremony; every bundle the gateway
+  builds carries all the events it holds). `--soft` does not declare the
+  old key compromised: a copy of it keeps signing validly, so the command
+  says to use it only when the key cannot have been copied.
+- **Recovery codes.** They are shown and typed back only in system
+  dialogs, never written to the terminal, the database, the audit log or a
+  file (a test scans all of them for every code), and m of the n codes of
+  the current state are needed to rotate. An AI app or a script driving
+  the terminal cannot read them, and cannot rotate without them. Codes
+  typed on a computer where malware captures input are captured: with m
+  codes of a state, the attacker can later fork the identity from it, and
+  freeze it. Recover from a clean computer, and destroy the codes of every
+  earlier state (each ceremony ends by saying so). A build with the
+  `warded_terminal_approval` tag shows the codes in the terminal, after a
+  warning.
+- **A rolled-back database or keychain item (`did:warded` held here).**
+  Key events are entries of the owner signing log, so a database older
+  than the keychain's record refuses to sign, and a keychain item whose key
+  is not the current one refuses too (`warded owner recover`). A
+  consistent restore of the whole machine (database and keychain) rewinds
+  the identity locally: the gateway signs with a key that a later rotation
+  retired, and its own key events say VALID; relying parties that hold the
+  newer events judge those signatures by them. Rotating from there needs
+  codes of the restored state, which the user was told to destroy.
+- **An interrupted ceremony.** The rotation is recorded in the database
+  before anything is signed, the next key waits in its own keychain item
+  (`owner-key-next`), and a resumed rotation signs the same event: a crash
+  at any step is finished or discarded by the next owner command, and the
+  gateway never signs two rotations of one state. `--abandon` discards a
+  prepared rotation; if a signed copy of it leaked from a process that
+  died, it forks the identity.
+- **Migration.** `warded owner migrate` claims no succession between the
+  identities: grants of the old owner are refused here (`E_REQ_OWNER`)
+  and stay valid elsewhere unless `--revoke-old` revokes them; consents of
+  the old owner lapse within 7 days. Counterparties must be told out of
+  band; agreements that name the old owner do not move.
 - **Stolen recovery codes (`did:warded`).** Whoever holds enough rotation
   keys of an earlier state of the owner identity can sign a second
   rotation from it: a fork. `warded owner kel import` shows a fork in
@@ -253,7 +302,9 @@ Cases:
   on approval, as evidence: every check then refuses keys introduced at the
   fork or after it (`E_KEL_DUPLICITY`), and no key of the identity is
   current, so no new permission or status of it can be added. No rule
-  picks a branch: start a new identity. The import checks the file's key
+  picks a branch: start a new identity (`warded owner migrate
+  --from-warded` for an owner held here, which refuses to sign anything
+  with a forked identity). The import checks the file's key
   events together with those already held, and refuses them, storing
   nothing, when they are not valid together, leave a gap or hold an
   element this version cannot read: stored, they would only make every
@@ -365,16 +416,20 @@ With per-agent permissions:
   your user can read them.
 - **Per-agent permissions** add items next to the master key, with the same
   attributes and the same per-OS behaviour: `owner-key` (the owner
-  identity, the head of its signing log and the permissions it revoked)
-  and `agent-key:NAME` (one per agent). Outside the default data directory
-  their names carry a hash of the directory. Each item holds at most 1900
-  bytes on every platform, which bounds the owner's unexpired permissions
-  to 90 at a time (a command that would exceed it is refused before
-  signing). The owner item is read only by terminal commands; agent items
-  by their relay and by the commands that act for the agent. `warded agent
-  revoke` deletes the agent's item, `warded reset` deletes every agent item
-  and keeps the owner item unless `--forget-owner` is given, so that a new
-  setup keeps its revocations.
+  identity, the head of its signing log and the permissions it revoked),
+  `owner-key-next` (for a `did:warded` owner held here, the next key while
+  a rotation is in progress) and `agent-key:NAME` (one per agent). Outside
+  the default data directory their names carry a hash of the directory.
+  Each item holds at most 1900 bytes on every platform, which bounds the
+  owner's unexpired permissions to 90 at a time (89 for a `did:warded`
+  owner, whose item also names the identity; a command that would exceed
+  it is refused before signing). The owner items are read only by terminal
+  commands; agent items by their relay and by the commands that act for
+  the agent. `warded agent revoke` deletes the agent's item,
+  `warded reset` deletes every agent item and keeps the owner item (and
+  `owner-kel.json`) unless `--forget-owner` is given, so that a new setup
+  keeps its revocations. Recovery codes are in no item: they are only
+  written down by you.
 
 ## Logging and privacy
 

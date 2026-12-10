@@ -160,6 +160,14 @@ It does not establish:
   revoking the permission, added later, makes the same bundle INVALID
   `E_REVOKED`, even at the record's time. That is what `--add-status`
   shows.
+- **The owner's later key events.** For a `did:warded` owner, a bundle
+  carries the key events the gateway held when it decided. A later
+  rotation that declares the signing key compromised, without sealing the
+  permission, makes the bundle INDETERMINATE `E_KEY_COMPROMISED` for a
+  verifier given the newer events (`warded-verify keys merge` adds them
+  to a bundle); a rotation that sealed it leaves it VALID. The record's
+  `owner` names the identity, not the key: `owner-kel.json`, or
+  `warded owner kel export`, gives the events.
 
 Every check ends with: *Times, outcomes and completeness are the gateway's
 declarations; only the bundle bytes are signed. A revocation added later

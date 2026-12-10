@@ -8,9 +8,14 @@ import "context"
 var (
 	OwnerUsage = []string{
 		"owner init [--did DID]            create (or pin) the identity that signs agent permissions",
+		"owner init --warded               create a rotatable did:warded owner, with recovery codes",
 		"owner show                        show the owner, this gateway's identity and the signing log",
 		"owner renew                       re-sign the status that keeps permissions fresh",
+		"owner rotate [--soft|--keep-key|--compromised]  rotate the key of a did:warded owner held here",
+		"owner recover [--kel FILE]        take control of a did:warded owner again with recovery codes",
+		"owner migrate [--revoke-old]      move from a did:key owner held here to a did:warded one",
 		"owner log export --out FILE       copy the owner signing log off this computer",
+		"owner kel export --out FILE       write the key events of a did:warded owner",
 		"owner kel import FILE             import the key events of a did:warded owner (DID-only mode)",
 	}
 	AgentUsage = []string{
@@ -31,7 +36,7 @@ var (
 // Owner runs `warded owner SUBCOMMAND`.
 func (e *Env) Owner(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usagef("usage: warded owner init|show|renew|log export|kel import")
+		return usagef("usage: warded owner init|show|renew|rotate|recover|migrate|log export|kel export|kel import")
 	}
 	switch args[0] {
 	case "init":
@@ -40,6 +45,12 @@ func (e *Env) Owner(ctx context.Context, args []string) error {
 		return e.OwnerShow(ctx, args[1:])
 	case "renew":
 		return e.OwnerRenew(ctx, args[1:])
+	case "rotate":
+		return e.OwnerRotate(ctx, args[1:])
+	case "recover":
+		return e.OwnerRecover(ctx, args[1:])
+	case "migrate":
+		return e.OwnerMigrate(ctx, args[1:])
 	case "log":
 		if len(args) > 1 && args[1] == "export" {
 			return e.OwnerLogExport(ctx, args[2:])
@@ -47,6 +58,9 @@ func (e *Env) Owner(ctx context.Context, args []string) error {
 	case "kel":
 		if len(args) > 1 && args[1] == "import" {
 			return e.OwnerKELImport(ctx, args[2:])
+		}
+		if len(args) > 1 && args[1] == "export" {
+			return e.OwnerKELExport(ctx, args[2:])
 		}
 	}
 	return usagef("unknown owner subcommand %q", args[0])
@@ -87,6 +101,14 @@ func ParseOnly(cmd string, args []string) error {
 		_, err = parseConsent(args)
 	case "agent revoke":
 		_, err = parseRevoke(args)
+	case "owner init":
+		_, err = parseInit(args)
+	case "owner rotate":
+		_, err = parseRotate(args)
+	case "owner recover":
+		_, err = parseRecover(args)
+	case "owner migrate":
+		_, err = parseMigrate(args)
 	}
 	return err
 }

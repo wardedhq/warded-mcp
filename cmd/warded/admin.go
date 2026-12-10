@@ -348,7 +348,11 @@ func cmdReset(ctx context.Context, c *cli, args []string) error {
 		fmt.Fprintf(c.out, "  %s\n", f)
 	}
 	fmt.Fprintf(c.out, "  the master key of this data directory in %s\n", ks.Backend())
-	agents, agentsUsed, keptOwner := c.resetAuthority(ctx, p, forgetOwner)
+	agents, agentsUsed, keptOwner, pending := c.resetAuthority(ctx, p, forgetOwner)
+	if pending {
+		return errors.New("a rotation of your owner identity is prepared and not finished: finish it with `warded " +
+			"owner rotate`, or abandon it with `warded owner rotate --abandon`, first; nothing was deleted")
+	}
 	fmt.Fprintln(c.out, "It does not unlink the device on your phone: remove it in WhatsApp > Linked devices,")
 	fmt.Fprintln(c.out, "or run 'warded logout' first.")
 	var legacy []byte
@@ -408,7 +412,8 @@ func cmdReset(ctx context.Context, c *cli, args []string) error {
 // revoked permissions stay revoked; reset never loads it. An install that
 // never used per-agent permissions has no agents folder: reset then reads
 // nothing more and prints nothing more than before.
-func (c *cli) resetAuthority(ctx context.Context, p paths.Paths, forgetOwner bool) (agents []string, used, keptOwner bool) {
+func (c *cli) resetAuthority(ctx context.Context, p paths.Paths, forgetOwner bool) (agents []string, used, keptOwner,
+	pending bool) {
 	dir := agentkey.Dir(p.DataDir)
 	used = fileExists(dir)
 	if used {
@@ -423,6 +428,7 @@ func (c *cli) resetAuthority(ctx context.Context, p paths.Paths, forgetOwner boo
 					agents = append(agents, names...)
 					keptOwner = local && !forgetOwner
 				}
+				pending, _ = authstore.RotationPending(ctx, e.st.DB)
 			}
 			e.close()
 		}
@@ -438,8 +444,13 @@ func (c *cli) resetAuthority(ctx context.Context, p paths.Paths, forgetOwner boo
 		owner := c.secretFor(keystore.OwnerAccountFor(p.DataDir, p.IsPlatformDefault()))
 		fmt.Fprintf(c.out, "  the owner identity of this data directory in %s, if there is one "+
 			"(permissions it signed can then no longer be revoked from here)\n", owner.Backend())
+		if kel := authcli.KELPath(p.DataDir); fileExists(kel) {
+			fmt.Fprintf(c.out, "  %s (the key events of your owner identity)\n", kel)
+			fmt.Fprintln(c.out, "  WARNING: only your recovery codes and a copy of that file can bring this identity "+
+				"back (`warded owner recover`)")
+		}
 	}
-	return agents, used, keptOwner
+	return agents, used, keptOwner, pending
 }
 
 // errInUse is returned when a running server still has the database open.

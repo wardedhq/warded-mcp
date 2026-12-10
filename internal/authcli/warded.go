@@ -1,0 +1,697 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package authcli
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/wardedhq/warded-mcp/internal/authstore"
+	"github.com/wardedhq/warded-mcp/internal/keystore"
+	"github.com/wardedhq/warded-mcp/internal/ownerkey"
+	"github.com/wardedhq/warded-mcp/internal/ownerkey/recovery"
+	"github.com/wardedhq/warded/protocol/canonical"
+	"github.com/wardedhq/warded/protocol/keylog"
+)
+
+// A did:warded owner held here (owner mode "warded"): created with
+// `owner init --warded`, recovered with `owner recover` or migrated from a
+// did:key owner with `owner migrate`. Its op key is in the keychain; its
+// rotation keys are recovery codes that are shown, and typed, only in
+// system dialogs (Secrets), never in the terminal.
+
+// Secrets shows recovery codes and reads them back, in system dialogs
+// (package confirm). A secret never goes to the terminal, a file, an
+// argument or the environment.
+type Secrets interface {
+	// Available returns nil when codes can be shown and typed, or why not.
+	Available() error
+	// Show shows a secret, and returns nil once the human confirmed that
+	// it is written down.
+	Show(ctx context.Context, title, body, secret string) error
+	// Enter returns a secret typed by the human, in a field that hides it.
+	Enter(ctx context.Context, title, body string) (string, error)
+}
+
+// ErrNoDialog: no system dialog can show or read a recovery code.
+var ErrNoDialog = errors.New("recovery codes are shown and typed only in system dialogs, never in the terminal, and " +
+	"no dialog can be shown here; nothing was changed. Run the command from your desktop session (on Linux: with a " +
+	"display and zenity, qarma or matedialog installed in /usr/bin)")
+
+// KELFile is the name of the file, in the data directory, that holds the
+// key events of a did:warded owner held here. It holds no secret.
+const KELFile = "owner-kel.json"
+
+// KELPath returns the path of the owner's key event log file.
+func KELPath(dataDir string) string { return filepath.Join(dataDir, KELFile) }
+
+// maxLogCopy is the largest `owner log export` file read (L1).
+const maxLogCopy = 64 << 20
+
+func (e *Env) nextSecret() keystore.SecretStore {
+	return e.Secret(keystore.OwnerNextAccountFor(e.DataDir, e.PlatformDefault))
+}
+
+// fault is the crash-injection seam of the ceremonies (tests only).
+func (e *Env) fault(step string) error {
+	if e.Fault == nil {
+		return nil
+	}
+	return e.Fault(step)
+}
+
+func (e *Env) secretsAvailable() error {
+	if e.Secrets == nil {
+		return ErrNoDialog
+	}
+	if err := e.Secrets.Available(); err != nil {
+		return fmt.Errorf("%w (%v)", ErrNoDialog, err)
+	}
+	return nil
+}
+
+func deleteItem(ss keystore.SecretStore) error {
+	if err := ss.Delete(); err != nil && !errors.Is(err, keystore.ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
+// heldEnvelopes returns the key event envelopes held for x.
+func heldEnvelopes(snap *authstore.Snapshot, x string) [][]byte {
+	var out [][]byte
+	for _, k := range snap.KeyEventsOf(x) {
+		out = append(out, k.Bytes)
+	}
+	return out
+}
+
+// writeKEL rewrites owner-kel.json from the key events held for x, when
+// they verify VALID (temporary file, then rename; mode 0600).
+func (e *Env) writeKEL(snap *authstore.Snapshot, x string) error {
+	k, err := ownerkey.HeldKEL(snap, x)
+	if err != nil {
+		return err
+	}
+	if k.Result.Verdict != keylog.Valid {
+		return fmt.Errorf("the key events of %s do not verify (%s %s), so %s was not written", x, k.Result.Verdict,
+			k.Code(), KELFile)
+	}
+	return writeFileAtomic(KELPath(e.DataDir), k.Bytes)
+}
+
+func writeFileAtomic(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// resolveCeremony is W1: it finishes or discards an owner ceremony that a
+// crash interrupted (design §4.6.2). C is "the candidate item exists" and
+// P "a rotation is prepared":
+//   - C and P: prepared, not committed; left for `owner rotate` (resume
+//     or --abandon); signing commands then refuse (W6);
+//   - C, not P, committed (the pinned owner is the candidate's identity,
+//     and the candidate's key is the tip's, committed after the candidate
+//     was written): promote it;
+//   - C, not P, otherwise: nothing was signed with it; delete it;
+//   - P, not C: the next key was lost, the payload can never be signed;
+//     delete P.
+func (e *Env) resolveCeremony(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot) (*authstore.Snapshot, error) {
+	next := e.nextSecret()
+	cand, cerr := ownerkey.OpenItem(next)
+	hasC := !errors.Is(cerr, ownerkey.ErrNoOwner)
+	if cerr != nil && hasC && !errors.Is(cerr, ownerkey.ErrCorrupt) {
+		return nil, fmt.Errorf("read the keychain: %w", cerr)
+	}
+	payload, hasP := snap.PendingRotation()
+	switch {
+	case hasC && hasP && cerr == nil:
+		return snap, nil
+	case hasP:
+		id := "(unreadable)"
+		if ev, err := ownerkey.PayloadEvent(payload); err == nil {
+			id = ev.ID
+		}
+		err := as.Update(ctx, "owner rotation abandoned "+id+" (next key lost)", func(tx *authstore.Tx) error {
+			return tx.DeleteSetting(authstore.SettingPendingRotation)
+		})
+		if err != nil {
+			return nil, explainTamper(err)
+		}
+		if hasC {
+			if err := deleteItem(next); err != nil {
+				return nil, fmt.Errorf("delete the unreadable next owner key: %w", err)
+			}
+		}
+		e.println("A prepared rotation of your owner identity was discarded: its next key was lost from your keychain " +
+			"before the rotation was recorded. Nothing was signed with it, and the recovery codes it showed are void; " +
+			"your current codes still count. Start again with `warded owner rotate`.")
+		return as.Snapshot(ctx)
+	case hasC && cerr == nil && committed(snap, cand):
+		return snap, e.promote(ctx, as, snap)
+	case hasC:
+		if err := deleteItem(next); err != nil {
+			return nil, fmt.Errorf("delete the unfinished owner key: %w", err)
+		}
+		e.println("An owner ceremony interrupted before it was recorded was discarded: nothing was signed with its key. " +
+			"The recovery codes it showed are void: destroy them. Your earlier codes, if any, still count.")
+	}
+	return snap, nil
+}
+
+// committed reports whether the candidate item cand was committed: the
+// pinned owner is its identity, and the tip of the owner's key events has
+// its key and was logged after the candidate was written.
+func committed(snap *authstore.Snapshot, cand ownerkey.Item) bool {
+	x := cand.IdentityDID()
+	if x == "" || snap.Owner() != x || snap.OwnerMode() != authstore.OwnerModeWarded {
+		return false
+	}
+	k, err := ownerkey.HeldKEL(snap, x)
+	if err != nil {
+		return false
+	}
+	tip := k.Tip()
+	if tip.Key == "" || tip.Key != ownerkey.KeyOf(cand) {
+		return false
+	}
+	for _, l := range snap.Log {
+		if l.Kind == authstore.LogKeyEvent && l.ObjectID == tip.ID {
+			return l.Seq > int64(cand.LogLen)
+		}
+	}
+	return false
+}
+
+// promote is R9 (and I8, MG9): the candidate becomes the owner item, which
+// destroys the previous key; then the files that follow the owner are
+// rewritten.
+func (e *Env) promote(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot) error {
+	o, err := ownerkey.Promote(e.ownerSecret(), e.nextSecret())
+	if err != nil {
+		return fmt.Errorf("finish the owner ceremony: %w", err)
+	}
+	if err := o.Sync(snap, e.now().Unix()); err != nil {
+		e.printf("Note: the keychain could not record the signing-log head (%v); the next owner command does.\n", err)
+	}
+	if err := e.writeKEL(snap, o.Issuer()); err != nil {
+		e.printf("Note: %v.\n", err)
+	}
+	for _, a := range snap.Agents {
+		if a.Status == authstore.AgentEnabled {
+			if err := e.writeLeaves(ctx, as, a.Name); err != nil {
+				e.printf("Note: the permission list of agent %s could not be written (%v).\n", a.Name, err)
+			}
+		}
+	}
+	e.printf("Finished an owner ceremony that was interrupted after it was recorded: the key in your keychain is the "+
+		"current key of %s.\n", o.Issuer())
+	return nil
+}
+
+// wardedOwner loads the did:warded owner held here and runs the preflight
+// W2–W6 of a signing command.
+func (e *Env) wardedOwner(snap *authstore.Snapshot) (*ownerkey.Owner, *ownerkey.KEL, error) {
+	if _, ok := snap.PendingRotation(); ok {
+		return nil, nil, ownerkey.ErrRotationPending
+	}
+	o, err := ownerkey.Open(e.ownerSecret())
+	switch {
+	case errors.Is(err, ownerkey.ErrNoOwner):
+		return nil, nil, fmt.Errorf("the key of your owner identity (%s) is not in your keychain; nothing was signed. "+
+			"Take control again with your recovery codes: `warded owner recover`", snap.Owner())
+	case errors.Is(err, ownerkey.ErrCorrupt):
+		return nil, nil, ownerkey.ErrOwnerItem
+	case err != nil:
+		return nil, nil, fmt.Errorf("load the owner identity: %w", err)
+	}
+	k, err := ownerkey.CheckWarded(snap, o, e.now().Unix())
+	if errors.Is(err, ownerkey.ErrLogBehind) {
+		return nil, nil, errLogBehind
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	// owner-kel.json is rewritten after every ceremony; a crash right after
+	// the keychain was updated can leave it behind: bring it up to date.
+	if cur, err := os.ReadFile(KELPath(e.DataDir)); err != nil || !bytes.Equal(cur, k.Bytes) {
+		if err := writeFileAtomic(KELPath(e.DataDir), k.Bytes); err != nil {
+			e.printf("Note: %s could not be written (%v).\n", KELFile, err)
+		}
+	}
+	return o, k, nil
+}
+
+// counts is the code count and threshold of a new state (I1).
+type counts struct {
+	n, m         int
+	codesSet     bool
+	thresholdSet bool
+}
+
+// parseCount reads the value of --codes or --threshold.
+func parseCount(args []string, i int) (int, error) {
+	if i+1 >= len(args) {
+		return 0, usagef("%s needs a number", args[i])
+	}
+	n, err := strconv.Atoi(args[i+1])
+	if err != nil {
+		return 0, usagef("%s needs a number, not %q", args[i], args[i+1])
+	}
+	return n, nil
+}
+
+// resolve returns n and m, from the options or the defaults.
+func (c counts) resolve(defN, defM int) (int, int, error) {
+	n, m := defN, defM
+	if c.codesSet {
+		n = c.n
+		if !c.thresholdSet {
+			m = min(defM, n)
+		}
+	}
+	if c.thresholdSet {
+		m = c.m
+	}
+	switch {
+	case n < 1 || n > ownerkey.MaxCodes:
+		return 0, 0, usagef("--codes must be 1 to %d", ownerkey.MaxCodes)
+	case m < 1 || m > n:
+		return 0, 0, usagef("--threshold must be 1 to the number of codes (%d)", n)
+	case n == 1 && c.codesSet && !c.thresholdSet:
+		return 0, 0, usagef("one recovery code: confirm with --threshold 1 (there is no recovery if it is lost)")
+	}
+	return n, m, nil
+}
+
+func (e *Env) warnCounts(n, m int) {
+	switch {
+	case n == 1:
+		e.println("Warning: one recovery code: there is no recovery if it is lost.")
+	case m == n:
+		e.printf("Warning: all %d codes are needed: losing one code freezes the identity.\n", n)
+	}
+}
+
+// enterCodes asks, in dialogs, for m recovery codes of the tip of k (K1–K5)
+// and returns them: n + 2 attempts at most.
+func (e *Env) enterCodes(ctx context.Context, k *ownerkey.KEL) ([]recovery.Secret, error) {
+	tip := k.Tip()
+	m, n := int(tip.Threshold), len(tip.Digests)
+	var got []recovery.Secret
+	seen := map[string]bool{}
+	for attempt := 0; len(got) < m; attempt++ {
+		if attempt >= n+2 {
+			recovery.Clear(got)
+			return nil, ownerkey.ErrTooFewCodes
+		}
+		body := fmt.Sprintf("Type recovery code %d of the %d needed for %s (state %d).\n\nIt is checked on this "+
+			"computer and never shown or stored.", len(got)+1, m, shortDID(k.X), tip.Sequence)
+		text, err := e.Secrets.Enter(ctx, "warded: recovery code", body)
+		if err != nil {
+			recovery.Clear(got)
+			return nil, fmt.Errorf("no recovery code was typed (%v); nothing was signed", err)
+		}
+		s, err := recovery.Parse(text)
+		if err != nil {
+			e.println(recovery.ErrCodeSyntax.Error() + ".")
+			continue
+		}
+		key, err := k.CodeKey(s)
+		if err != nil {
+			e.printf("This code does not belong to the current state (sequence %d) of your identity as this computer "+
+				"knows it. If you rotated since, on this or another computer, this computer's key events are out of "+
+				"date: use `warded owner recover --kel FILE` with your latest %s.\n", tip.Sequence, KELFile)
+			continue
+		}
+		if seen[key] {
+			e.println("This recovery code was already typed: type another one.")
+			continue
+		}
+		seen[key] = true
+		got = append(got, s)
+	}
+	return got, nil
+}
+
+// showCodes shows each new code of st in a dialog, then has it typed back
+// in full (3 attempts per code). x and seq name the state in the labels.
+func (e *Env) showCodes(ctx context.Context, x string, seq int64, st *ownerkey.State) error {
+	n := len(st.Codes)
+	for i, c := range st.Codes {
+		label := recovery.Label(i+1, n, x, seq, c.DIDKey())
+		body := label + fmt.Sprintf("\n\nWrite this recovery code down and keep it away from this computer. %d of "+
+			"these %d codes are needed to rotate or recover your owner identity. These codes count only after warded "+
+			"says the ceremony is done.", st.M, n)
+		if err := e.Secrets.Show(ctx, "warded: new recovery code", body, c.String()); err != nil {
+			return fmt.Errorf("the new recovery codes were not shown (%v); nothing was changed", err)
+		}
+		for try := 0; ; try++ {
+			if try == 3 {
+				return ownerkey.ErrTypeBack
+			}
+			text, err := e.Secrets.Enter(ctx, "warded: type the recovery code back",
+				label+"\n\nType the code you wrote down, in full, to check it.")
+			if err != nil {
+				return fmt.Errorf("the new recovery codes were not checked (%v); nothing was changed", err)
+			}
+			if s, err := recovery.Parse(text); err == nil && s.Equal(c) {
+				break
+			}
+			e.printf("The code typed back is not recovery code %d: check what you wrote and type it again.\n", i+1)
+		}
+	}
+	return nil
+}
+
+// renewalTime returns a time strictly later than every held status of x
+// (the freshest status is then the renewal), waiting up to a second.
+func (e *Env) renewalTime(snap *authstore.Snapshot, x string) (time.Time, error) {
+	var last int64
+	for _, s := range snap.Statuses {
+		if s.Issuer == x {
+			last = max(last, s.IssuedAt)
+		}
+	}
+	now := e.now()
+	if now.Unix() == last {
+		time.Sleep(time.Second - time.Duration(e.Now().Nanosecond()))
+		now = e.now()
+	}
+	if now.Unix() > last {
+		return now, nil
+	}
+	return time.Time{}, fmt.Errorf("the renewal must be dated after the last status of %s (%s), and this computer's "+
+		"clock is not past it; the rotation stays prepared: run the command again in a moment", shortDID(x),
+		ownerkey.Timestamp(unixTime(last)))
+}
+
+// heldDelegations returns the delegations of x held here, by id.
+func heldDelegations(snap *authstore.Snapshot, x string) map[string]ownerkey.Statement {
+	out := map[string]ownerkey.Statement{}
+	for _, d := range snap.Delegations {
+		if d.Issuer != x {
+			continue
+		}
+		if s, ok := ownerkey.ParseStatement(authstore.LogDelegation, d.Bytes); ok {
+			out[s.ID] = s
+		}
+	}
+	return out
+}
+
+// declaredStatements returns the statements of the local signing log
+// signed by a key of declared that still matter at now: unexpired
+// delegations, and statuses.
+func declaredStatements(snap *authstore.Snapshot, x string, declared []string, now int64) []ownerkey.Statement {
+	var out []ownerkey.Statement
+	for _, s := range ownerkey.LogStatements(snap) {
+		if s.Issuer != x || !slices.Contains(declared, s.Key) {
+			continue
+		}
+		if s.Kind == authstore.LogDelegation && s.NotAfter < now {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func statementLine(s ownerkey.Statement) string {
+	if s.Kind == authstore.LogStatus {
+		return "status " + shortID(s.ID)
+	}
+	return fmt.Sprintf("permission %s (ends %s)", shortID(s.ID), ownerkey.Timestamp(unixTime(s.NotAfter)))
+}
+
+// logCopy is what an off-host copy of the owner signing log confirms
+// (L1–L6).
+type logCopy struct {
+	confirmed []ownerkey.Statement
+	ids       map[string]bool // ids of the confirmed statements
+}
+
+// readLogCopy checks an `owner log export` file (L1–L6) against the key
+// events k of x. sameInstall: the copy must be a prefix of local (L3);
+// otherwise its key events must be events of k.
+func readLogCopy(path, x string, k *ownerkey.KEL, local []authstore.LogEntry, sameInstall bool) (*logCopy, error) {
+	bad := func(format string, a ...any) error {
+		return fmt.Errorf("%w (%s): %s; nothing was changed", ownerkey.ErrLogCopy, path, fmt.Sprintf(format, a...))
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if fi.Size() > maxLogCopy {
+		return nil, bad("larger than %d MiB", maxLogCopy>>20)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var lines []logLine
+	for i, raw := range bytes.Split(data, []byte("\n")) {
+		if len(bytes.TrimSpace(raw)) == 0 {
+			continue
+		}
+		var l logLine
+		if err := json.Unmarshal(raw, &l); err != nil {
+			return nil, bad("line %d is not an `owner log export` line", i+1)
+		}
+		lines = append(lines, l)
+	}
+	if len(lines) == 0 {
+		return nil, bad("it holds no entry")
+	}
+	prev := authstore.ZeroHead
+	if lines[0].Kind == authstore.LogAdopt {
+		if prev, err = hex.DecodeString(lines[0].Prev); err != nil || len(prev) != 32 {
+			return nil, bad("entry 1 does not chain")
+		}
+	}
+	heads := make([][]byte, len(lines))
+	for i, l := range lines {
+		sum, err1 := hex.DecodeString(l.ObjectSHA256)
+		at, ok := authstore.UnixTime(l.At)
+		var notAfter int64
+		ok2 := true
+		if l.NotAfter != "" {
+			notAfter, ok2 = authstore.UnixTime(l.NotAfter)
+		}
+		if l.Seq != int64(i+1) || err1 != nil || !ok || !ok2 || l.Prev != hex.EncodeToString(prev) {
+			return nil, bad("entry %d does not chain", i+1)
+		}
+		h := authstore.LogHead(prev, authstore.LogEntry{Seq: l.Seq, Kind: l.Kind, ObjectID: l.ObjectID,
+			Audience: l.Audience, Agent: l.Agent, NotAfter: notAfter, ObjectSHA256: sum, At: at})
+		if hex.EncodeToString(h) != l.Head {
+			return nil, bad("the head of entry %d does not match", i+1)
+		}
+		heads[i], prev = h, h
+	}
+	if sameInstall {
+		for i := range lines {
+			if i >= len(local) || local[i].Seq != lines[i].Seq || !bytes.Equal(local[i].Head, heads[i]) {
+				return nil, fmt.Errorf("%w: this computer's log does not extend your copy (tampered?); recover from a "+
+					"clean computer with `warded owner recover`; nothing was changed", ownerkey.ErrLogCopy)
+			}
+		}
+	} else {
+		ids := map[string]bool{}
+		for _, ev := range k.Events {
+			ids[ev.ID] = true
+		}
+		for i, l := range lines {
+			if l.Kind == authstore.LogKeyEvent && !ids[l.ObjectID] {
+				return nil, bad("entry %d names a key event that is not among the key events given", i+1)
+			}
+		}
+	}
+	out := &logCopy{ids: map[string]bool{}}
+	for i, l := range lines {
+		if l.Kind != authstore.LogDelegation && l.Kind != authstore.LogStatus || len(l.Object) == 0 ||
+			string(l.Object) == "null" {
+			continue
+		}
+		v, err := canonical.Parse(l.Object)
+		if err != nil {
+			continue
+		}
+		b := canonical.Encode(v)
+		sum := sha256.Sum256(b)
+		if hex.EncodeToString(sum[:]) != lines[i].ObjectSHA256 { // L4
+			continue
+		}
+		s, ok := ownerkey.ParseStatement(l.Kind, b)
+		if !ok || s.ID != l.ObjectID || s.Issuer != x || k.State == nil || !k.State.InChain(x, s.Key) || !s.Verify() { // L5
+			continue
+		}
+		out.confirmed = append(out.confirmed, s)
+		out.ids[s.ID] = true
+	}
+	return out, nil
+}
+
+// OwnerKELExport runs `warded owner kel export --out FILE`.
+func (e *Env) OwnerKELExport(ctx context.Context, args []string) error {
+	if len(args) != 2 || args[0] != "--out" || args[1] == "" {
+		return usagef("usage: warded owner kel export --out FILE")
+	}
+	as, err := e.authStore()
+	if err != nil {
+		return err
+	}
+	snap, _, err := e.snapshot(ctx, as)
+	if err != nil {
+		return err
+	}
+	x := snap.Owner()
+	if mode := snap.OwnerMode(); x == "" || !strings.HasPrefix(x, "did:warded:") ||
+		mode != authstore.OwnerModeWarded && mode != authstore.OwnerModeDID {
+		return errors.New("only a did:warded owner has key events: none to export")
+	}
+	k, err := ownerkey.HeldKEL(snap, x)
+	if err != nil {
+		return err
+	}
+	if k.Result.Verdict != keylog.Valid {
+		return fmt.Errorf("the key events of %s do not verify (%s %s); nothing was written", x, k.Result.Verdict, k.Code())
+	}
+	f, err := os.OpenFile(args[1], os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", args[1], err)
+	}
+	if _, err := f.Write(k.Bytes); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	e.printf("Wrote %s of %s to %s (current event %s, sequence %d).\n", plural(len(k.Events), "key event", "key events"),
+		x, args[1], deref(k.Report.Tip), derefInt(k.Report.Sequence))
+	e.println("Anyone can check it:")
+	e.printf("  warded-verify keys %s\n", args[1])
+	e.printf("  node interop/ts-verifier/src/cli.ts keys %s\n", args[1])
+	return nil
+}
+
+// errKELImportWarded is `owner kel import` for an owner held here.
+var errKELImportWarded = errors.New("this computer signs for your identity, and its key events come from here; " +
+	"nothing was imported. If the identity was rotated elsewhere, take control again here with " +
+	"`warded owner recover --kel FILE`, or stop signing here with `warded reset --forget-owner` and " +
+	"`warded owner init --did`")
+
+// wardedShow prints the `owner show` lines of a did:warded owner held here
+// (database and files only, never the key).
+func (e *Env) wardedShow(snap *authstore.Snapshot, now time.Time) {
+	x := snap.Owner()
+	k, err := ownerkey.HeldKEL(snap, x)
+	if err != nil || k.Report.Tip == nil {
+		e.println("Key events:            none held (run `warded owner recover`)")
+		return
+	}
+	tip := k.Tip()
+	e.printf("Current key:           %s (sequence %d)\n", shortDID(tip.Key), tip.Sequence)
+	e.printf("Recovery:              %d of %d codes, not on this computer\n", tip.Threshold, len(tip.Digests))
+	if len(k.Report.Compromised) > 0 {
+		short := make([]string, len(k.Report.Compromised))
+		for i, c := range k.Report.Compromised {
+			short[i] = shortDID(c)
+		}
+		e.printf("Keys declared:         %s\n", strings.Join(short, ", "))
+	}
+	e.printf("Key events:            %d of %d (%s)\n", len(k.Events), ownerkey.MaxOwnerEvents, sizeText(len(k.Bytes)))
+	if code := k.Code(); k.Result.Verdict != keylog.Valid || k.Report.Fork != nil {
+		e.printf("WARNING:               the key events do not check (%s %s); nothing can be signed\n", k.Result.Verdict, code)
+	}
+	for _, l := range snap.Log {
+		if l.Kind == authstore.LogKeyEvent && l.ObjectID == tip.ID && tip.Sequence > 0 {
+			e.printf("Last rotation:         %s\n", unixTime(l.At).In(e.loc()).Format("2006-01-02 15:04"))
+		}
+	}
+	if p, ok := snap.PendingRotation(); ok {
+		id := "(unreadable)"
+		if ev, err := ownerkey.PayloadEvent(p); err == nil {
+			id = shortID(ev.ID)
+		}
+		e.printf("Pending rotation:      %s: finish it with `warded owner rotate`, or discard it with "+
+			"`warded owner rotate --abandon`\n", id)
+	}
+	e.printf("Key event log:         %s\n", KELPath(e.DataDir))
+	_ = now
+}
+
+func sizeText(n int) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d bytes", n)
+	}
+	return fmt.Sprintf("%d KiB", (n+1023)/1024)
+}
+
+// wardedWarnings returns the `warded status` warnings of a did:warded owner
+// held here.
+func (e *Env) wardedWarnings(snap *authstore.Snapshot) []string {
+	if snap.OwnerMode() != authstore.OwnerModeWarded {
+		return nil
+	}
+	x := snap.Owner()
+	var out []string
+	if _, ok := snap.PendingRotation(); ok {
+		out = append(out, "a rotation of your owner identity is prepared and not finished: run `warded owner rotate` "+
+			"to finish it, or `warded owner rotate --abandon`")
+	}
+	k, err := ownerkey.HeldKEL(snap, x)
+	if err != nil {
+		return append(out, err.Error())
+	}
+	if err := k.Check(); err != nil {
+		return append(out, err.Error())
+	}
+	if len(k.Events) >= ownerkey.WarnOwnerEvents {
+		out = append(out, fmt.Sprintf("your owner identity has %d key events of the %d this version keeps",
+			len(k.Events), ownerkey.MaxOwnerEvents))
+	}
+	if len(k.Bytes) > ownerkey.WarnKELBytes {
+		out = append(out, fmt.Sprintf("the key events of your owner identity take %s, which every request carries "+
+			"(at most %d KiB)", sizeText(len(k.Bytes)), ownerkey.MaxKELBytes>>10))
+	}
+	if _, ok := snap.PendingRotation(); !ok && e.Secret != nil {
+		if it, err := ownerkey.OpenItem(e.ownerSecret()); err == nil && ownerkey.KeyOf(it) != k.Current() {
+			out = append(out, ownerkey.ErrKeyNotCurrent.Error())
+		} else if errors.Is(err, ownerkey.ErrNoOwner) {
+			out = append(out, "the key of your owner identity is not in your keychain: run `warded owner recover`")
+		}
+	}
+	return out
+}

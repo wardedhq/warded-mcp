@@ -147,3 +147,20 @@ func ResetInfo(ctx context.Context, db *sql.DB) (agents []string, localOwner boo
 	}
 	return agents, LocalOwner(string(mode)), nil
 }
+
+// RotationPending reports, WITHOUT verifying the MACs, whether a rotation
+// of the owner is prepared and not committed (SettingPendingRotation):
+// `warded reset` refuses then, since deleting the database would lose the
+// payload while the next key waits in the keychain. It returns false when
+// the install never turned per-agent permissions on.
+func RotationPending(ctx context.Context, db *sql.DB) (bool, error) {
+	if ok, err := Enabled(ctx, db); err != nil || !ok {
+		return false, err
+	}
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+tableSettings+` WHERE key = ?`,
+		SettingPendingRotation).Scan(&n); err != nil {
+		return false, fmt.Errorf("authstore: read the pending rotation: %w", err)
+	}
+	return n > 0, nil
+}

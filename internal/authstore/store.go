@@ -355,6 +355,12 @@ func (t *Tx) PutSetting(key string, value []byte) error {
 	return t.put(Setting{Key: key, Value: value})
 }
 
+// DeleteSetting deletes an authority setting.
+func (t *Tx) DeleteSetting(key string) error {
+	t.changed = true
+	return del(t.ctx, t.tx, tableSettings, key)
+}
+
 // PutAgent inserts or replaces an agent.
 func (t *Tx) PutAgent(a Agent) error { return t.put(a) }
 

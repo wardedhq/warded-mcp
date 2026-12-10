@@ -91,6 +91,8 @@ func (c *cli) authEnv(e *env) *authcli.Env {
 		Approve:         c.approveTitled,
 		ConfirmCode:     c.confirmCodeLead,
 		OfferCode:       c.offerCode,
+		Secrets:         &cliSecrets{c: c},
+		Fault:           c.fault,
 		ChatName: func(jid string) string {
 			ch, err := e.st.GetChat(ctx, jid)
 			if err != nil {
@@ -151,6 +153,10 @@ func authErr(err error) error {
 func cmdOwner(ctx context.Context, c *cli, args []string) error {
 	if len(args) == 0 {
 		return usagef("missing owner subcommand; one of:\n  %s", strings.Join(authcli.OwnerUsage, "\n  "))
+	}
+	// Argument errors do not need a terminal.
+	if err := authcli.ParseOnly("owner "+args[0], args[1:]); err != nil {
+		return authErr(err)
 	}
 	return c.runAuth(ctx, func(a *authcli.Env) error { return a.Owner(ctx, args) })
 }

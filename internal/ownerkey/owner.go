@@ -35,14 +35,23 @@ var (
 	ErrRaced = errors.New("ownerkey: another command changed the owner signing log meanwhile; nothing was signed, run the command again")
 )
 
-// FullError means issuing more permissions would exceed Capacity.
+// FullError means issuing more permissions would exceed the capacity of
+// the owner item (Capacity, or CapacityV2 for a did:warded owner).
 type FullError struct {
-	Next time.Time // when the next unexpired id expires
+	Next     time.Time // when the next unexpired id expires
+	Capacity int       // the capacity of the owner item
 }
 
 func (e *FullError) Error() string {
 	return fmt.Sprintf("ownerkey: %d permissions have not ended yet (in force or revoked), the most the owner "+
-		"identity can track; the next one ends at %s", Capacity, e.Next.Format("2006-01-02 15:04"))
+		"identity can track; the next one ends at %s", e.capacity(), e.Next.Format("2006-01-02 15:04"))
+}
+
+func (e *FullError) capacity() int {
+	if e.Capacity == 0 {
+		return Capacity
+	}
+	return e.Capacity
 }
 
 // Owner is a loaded owner identity.
@@ -50,13 +59,47 @@ type Owner struct {
 	ss       keystore.SecretStore
 	item     Item
 	priv     ed25519.PrivateKey
-	did      string
+	keyDID   string // the did:key of the (op) key
+	issuer   string // the owner: keyDID, or the did:warded of a version 2 item
 	adopting bool
+	// kel, when set (UseKEL), is the key event log PendingRevoked judges
+	// held statuses against, instead of the events held in the snapshot
+	// (a rotation renews against the log that includes it).
+	kel *KEL
+}
+
+// UseKEL makes PendingRevoked and RenewStatus judge the owner's held
+// statuses against k (a rotation's renewal: the log with the rotation).
+func (o *Owner) UseKEL(k *KEL) { o.kel = k }
+
+// mine reports whether id is not a delegation held here from another
+// issuer: after `owner migrate`, the signing log and the revoked rows also
+// hold the earlier owner's delegations, which the new owner neither
+// counts, renews nor revokes.
+func (o *Owner) mine(snap *authstore.Snapshot, id string) bool {
+	d, ok := snap.Delegation(id)
+	return !ok || d.Issuer == o.issuer
+}
+
+// own returns the revoked rows of the owner's own delegations.
+func (o *Owner) own(snap *authstore.Snapshot) []authstore.Revoked {
+	var out []authstore.Revoked
+	for _, r := range snap.Revoked {
+		if o.mine(snap, r.ID) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func newOwner(ss keystore.SecretStore, it Item) *Owner {
 	priv := ed25519.NewKeyFromSeed(it.Seed)
-	return &Owner{ss: ss, item: it, priv: priv, did: identity.EncodeDIDKey(priv.Public().(ed25519.PublicKey))}
+	o := &Owner{ss: ss, item: it, priv: priv, keyDID: identity.EncodeDIDKey(priv.Public().(ed25519.PublicKey))}
+	o.issuer = o.keyDID
+	if x := it.IdentityDID(); x != "" {
+		o.issuer = x
+	}
+	return o
 }
 
 // Create makes a new owner identity from 32 bytes of r and stores it. It
@@ -114,8 +157,21 @@ func (o *Owner) save() error {
 	return nil
 }
 
-// DID returns the owner's did:key.
-func (o *Owner) DID() string { return o.did }
+// Issuer returns the owner: the did:key of a version 1 item, the
+// did:warded of a version 2 item. Statements the owner signs name it as
+// their issuer.
+func (o *Owner) Issuer() string { return o.issuer }
+
+// KeyDID returns the did:key of the key in the item: the owner itself for
+// a did:key owner, the current op key for a did:warded owner. It is the
+// signature.key of every statement signed here (RFC-0003 §4.2).
+func (o *Owner) KeyDID() string { return o.keyDID }
+
+// Warded reports whether the owner is a did:warded (item version 2).
+func (o *Owner) Warded() bool { return o.item.version() == itemVersionV2 }
+
+// Capacity returns the capacity of the owner's item.
+func (o *Owner) Capacity() int { return o.item.Capacity() }
 
 // Item returns a copy of the keychain item.
 func (o *Owner) Item() Item {
@@ -139,7 +195,7 @@ func (o *Owner) Sync(snap *authstore.Snapshot, now int64) error {
 		return err
 	}
 	head, n := snap.LogHead()
-	add := revokedIDs(snap.Revoked)
+	add := revokedIDs(o.own(snap))
 	merged := withRevoked(o.item.Revoked, add, now)
 	if bytes.Equal(head, o.item.LogHead) && uint32(n) == o.item.LogLen && slices.Equal(merged, o.item.Revoked) {
 		return nil
@@ -182,8 +238,8 @@ func (o *Owner) Adopt() { o.adopting = true }
 // AdoptEntry returns the entry that starts a new database log from the
 // keychain head.
 func (o *Owner) AdoptEntry(now int64) authstore.LogEntry {
-	sum := sha256.Sum256([]byte(o.did))
-	return authstore.LogEntry{Kind: authstore.LogAdopt, ObjectID: o.did, ObjectSHA256: sum[:],
+	sum := sha256.Sum256([]byte(o.issuer))
+	return authstore.LogEntry{Kind: authstore.LogAdopt, ObjectID: o.issuer, ObjectSHA256: sum[:],
 		Prev: bytes.Clone(o.item.LogHead), At: now}
 }
 
@@ -215,19 +271,21 @@ func (o *Owner) IsRevoked(id string) bool {
 
 // Signed is an object signed by the owner, not yet released.
 type Signed struct {
-	Kind  string // authstore.LogDelegation or authstore.LogStatus
-	ID    string
+	Kind  string // authstore.LogDelegation, authstore.LogStatus or authstore.LogKeyEvent
+	ID    string // delegation_id, status_id or event_id
 	Bytes []byte // canonical signed envelope
 	// Delegations only.
 	Delegation authority.Delegation
 	Agent      string // the agent's name
 	// Statuses only.
 	Status authority.Status
+	// Key events only: the did:warded identity.
+	Identity string
 }
 
 // SignDelegation signs d (its issuer must be the owner).
 func (o *Owner) SignDelegation(d authority.Delegation, agent string) (Signed, error) {
-	if d.Issuer != o.did {
+	if d.Issuer != o.issuer {
 		return Signed{}, errors.New("ownerkey: the delegation's issuer is not the owner")
 	}
 	p := d.Value()
@@ -238,7 +296,7 @@ func (o *Owner) SignDelegation(d authority.Delegation, agent string) (Signed, er
 
 // SignStatus signs s (its issuer must be the owner).
 func (o *Owner) SignStatus(s authority.Status) (Signed, error) {
-	if s.Issuer != o.did {
+	if s.Issuer != o.issuer {
 		return Signed{}, errors.New("ownerkey: the status's issuer is not the owner")
 	}
 	p := s.Value()
@@ -307,6 +365,13 @@ func (o *Owner) Commit(ctx context.Context, as *authstore.Store, detail string, 
 					IssuedAt: unix(s.Status.IssuedAt), Bytes: s.Bytes}); err != nil {
 					return err
 				}
+			case authstore.LogKeyEvent:
+				if s.Identity == "" {
+					return errors.New("ownerkey: a key event without its identity")
+				}
+				if err := tx.PutKeyEvent(authstore.KeyEvent{ID: s.ID, Identity: s.Identity, Bytes: s.Bytes}); err != nil {
+					return err
+				}
 			default:
 				return fmt.Errorf("ownerkey: unknown object kind %q", s.Kind)
 			}
@@ -360,6 +425,9 @@ func (o *Owner) CheckCapacity(snap *authstore.Snapshot, now int64, n int) error 
 		return "id:" + id
 	}
 	for _, e := range Unexpired(snap, now) {
+		if !o.mine(snap, e.ObjectID) {
+			continue
+		}
 		k := key(e.ObjectID)
 		ends[k] = max(ends[k], e.NotAfter)
 	}
@@ -369,14 +437,14 @@ func (o *Owner) CheckCapacity(snap *authstore.Snapshot, now int64, n int) error 
 			ends[k] = max(ends[k], r.NotAfter)
 		}
 	}
-	if len(ends)+n <= Capacity {
+	if len(ends)+n <= o.Capacity() {
 		return nil
 	}
 	next := int64(math.MaxInt64)
 	for _, end := range ends {
 		next = min(next, end)
 	}
-	return &FullError{Next: time.Unix(next, 0)}
+	return &FullError{Next: time.Unix(next, 0), Capacity: o.Capacity()}
 }
 
 // ActiveIDs returns the ids a renewal lists as active: every unrevoked,
@@ -387,8 +455,8 @@ func (o *Owner) CheckCapacity(snap *authstore.Snapshot, now int64, n int) error 
 func (o *Owner) ActiveIDs(snap *authstore.Snapshot, now int64, also ...string) []string {
 	var out []string
 	for _, e := range Unexpired(snap, now) {
-		if snap.IsRevoked(e.ObjectID) || o.IsRevoked(e.ObjectID) || slices.Contains(also, e.ObjectID) ||
-			slices.Contains(out, e.ObjectID) {
+		if !o.mine(snap, e.ObjectID) || snap.IsRevoked(e.ObjectID) || o.IsRevoked(e.ObjectID) ||
+			slices.Contains(also, e.ObjectID) || slices.Contains(out, e.ObjectID) {
 			continue
 		}
 		if a, ok := snap.AgentByDID(e.Audience); ok && a.Status == authstore.AgentRevoked {
@@ -408,10 +476,17 @@ func (o *Owner) ActiveIDs(snap *authstore.Snapshot, now int64, also ...string) [
 // could not be written, the command was interrupted) is then carried by
 // the next signature, instead of being lost to the permissions that a
 // later command no longer sees as held.
+//
+// For a did:warded owner, a held status carries its revoked ids only if
+// it counts in full for whoever holds the owner's key events: its key is
+// not declared compromised, or its seal is in a rotation (RFC-0002 §7.4).
+// The ids of a status that does not count are listed again, by a status
+// signed with the current key.
 func (o *Owner) PendingRevoked(snap *authstore.Snapshot, now int64, also ...string) []string {
+	counts := o.statusCounts(snap)
 	signed := map[string]bool{}
 	for _, s := range snap.Statuses {
-		if s.Issuer != o.did {
+		if s.Issuer != o.issuer || !counts(s.Bytes) {
 			continue
 		}
 		if _, revoked, ok := authstore.StatusLists(s.Bytes); ok {
@@ -427,11 +502,11 @@ func (o *Owner) PendingRevoked(snap *authstore.Snapshot, now int64, also ...stri
 		}
 		out = append(out, id)
 	}
-	for _, r := range snap.Revoked {
+	for _, r := range o.own(snap) {
 		add(r.ID, r.NotAfter)
 	}
 	for _, e := range snap.Log {
-		if e.Kind == authstore.LogDelegation && o.IsRevoked(e.ObjectID) {
+		if e.Kind == authstore.LogDelegation && o.IsRevoked(e.ObjectID) && o.mine(snap, e.ObjectID) {
 			add(e.ObjectID, e.NotAfter)
 		}
 	}
@@ -443,7 +518,7 @@ func (o *Owner) PendingRevoked(snap *authstore.Snapshot, now int64, also ...stri
 // ActiveIDs; revoked lists PendingRevoked, except the ids in revokedWith
 // (revoked by another status signed in the same commit).
 func (o *Owner) RenewStatus(snap *authstore.Snapshot, issuedAt time.Time, revokedWith ...string) authority.Status {
-	return authority.Status{Issuer: o.did, IssuedAt: Timestamp(issuedAt), Active: nonNil(o.ActiveIDs(snap, issuedAt.Unix())),
+	return authority.Status{Issuer: o.issuer, IssuedAt: Timestamp(issuedAt), Active: nonNil(o.ActiveIDs(snap, issuedAt.Unix())),
 		Revoked: nonNil(o.PendingRevoked(snap, issuedAt.Unix(), revokedWith...))}
 }
 

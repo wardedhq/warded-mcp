@@ -43,7 +43,11 @@ var ErrTooLarge = errors.New("keystore: secret is empty or larger than the crede
 // AgentAccountFor).
 const (
 	OwnerAccount = "owner-key"
-	AgentAccount = "agent-key"
+	// OwnerNextAccount holds the candidate owner item of a did:warded
+	// owner while a ceremony (creation, rotation, recovery, migration) is
+	// in progress: the next op key, until it replaces OwnerAccount.
+	OwnerNextAccount = "owner-key-next"
+	AgentAccount     = "agent-key"
 )
 
 // NewSecretFor returns the platform SecretStore for account. Implemented
@@ -62,6 +66,17 @@ func OwnerAccountFor(dataDir string, platformDefault bool) string {
 		return OwnerAccount
 	}
 	return OwnerAccount + ":" + dirHash(paths.Canonical(dataDir))
+}
+
+// OwnerNextAccountFor returns the credential-store account of the
+// candidate owner item of the install in dataDir: "owner-key-next" for the
+// platform default directory, "owner-key-next:<hash of the canonical
+// path>" otherwise.
+func OwnerNextAccountFor(dataDir string, platformDefault bool) string {
+	if platformDefault {
+		return OwnerNextAccount
+	}
+	return OwnerNextAccount + ":" + dirHash(paths.Canonical(dataDir))
 }
 
 // agentNameRe is the syntax of an agent name.
@@ -129,6 +144,8 @@ func decodeSecret(s string) ([]byte, error) {
 // secretLabel is the human-visible name of a secret's credential item.
 func secretLabel(account string) string {
 	switch {
+	case strings.HasPrefix(account, OwnerNextAccount):
+		return "warded owner identity (next key)"
 	case strings.HasPrefix(account, OwnerAccount):
 		return "warded owner identity"
 	case strings.HasPrefix(account, AgentAccount):

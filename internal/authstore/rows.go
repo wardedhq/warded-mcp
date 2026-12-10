@@ -28,16 +28,22 @@ const (
 	SettingOwner     = "owner"      // the pinned owner DID
 	SettingOwnerMode = "owner_mode" // one of the owner modes
 	SettingGateway   = "gateway"    // this gateway's DID (G), cached
+	// SettingPendingRotation holds the canonical bytes of the complete
+	// payload of a rotation of a did:warded owner, from its preparation
+	// to its commit: nothing is signed before it is stored, and only it
+	// is ever signed from that state.
+	SettingPendingRotation = "pending_rotation"
 )
 
 // Owner modes.
 const (
 	OwnerModeKey = "key" // a did:key whose key is in this computer's keychain
 	OwnerModeDID = "did" // an external signer: objects signed elsewhere are enrolled
-	// OwnerModeWarded is a did:warded whose current key is in this
-	// computer's keychain. No command of this version sets it, and none
-	// signs, enrolls or imports key events in it; `warded reset`, which
-	// keeps the owner's keychain item, counts it as local (LocalOwner).
+	// OwnerModeWarded is a did:warded created, recovered or migrated
+	// here, whose current op key is in this computer's keychain (owner
+	// item version 2) and whose rotation keys are recovery codes kept off
+	// it. `warded reset`, which keeps the owner's keychain item, counts it
+	// as local (LocalOwner).
 	OwnerModeWarded = "warded"
 )
 
@@ -65,6 +71,11 @@ const (
 	LogDelegation = "delegation"
 	LogStatus     = "status"
 	LogAdopt      = "adopt"
+	// LogKeyEvent records a key event of a did:warded owner committed
+	// here: ObjectID is its event_id and ObjectSHA256 the SHA-256 of its
+	// canonical envelope. The keychain head then anchors the owner's key
+	// events too.
+	LogKeyEvent = "key_event"
 )
 
 // Setting is an authority setting.
@@ -134,7 +145,7 @@ type Consent struct {
 // see LogHead.
 type LogEntry struct {
 	Seq          int64
-	Kind         string // LogDelegation, LogStatus or LogAdopt
+	Kind         string // LogDelegation, LogStatus, LogKeyEvent or LogAdopt
 	ObjectID     string
 	Audience     string // delegations: the audience DID
 	Agent        string // delegations: the agent's name

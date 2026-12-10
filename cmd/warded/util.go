@@ -57,6 +57,20 @@ type cli struct {
 	// loc is the time zone the per-agent permission commands show times
 	// in (nil: the local one).
 	loc *time.Location
+
+	// showSecret, enterSecret and secretDialog show and read the recovery
+	// codes of a did:warded owner in system dialogs (confirm.ShowSecret,
+	// confirm.EnterSecret, confirm.SecretDialogAvailable; tests inject a
+	// recorder). A code never goes to stdout unless terminalFallback is
+	// set and no dialog can be shown; it is then typed with echo off
+	// (readHidden).
+	showSecret   func(ctx context.Context, title, body, secret string) error
+	enterSecret  func(ctx context.Context, title, body string) (string, error)
+	secretDialog func() error
+	readHidden   func() (string, error)
+	// fault, in tests only, fails an owner ceremony at a named step, as a
+	// crash would there.
+	fault func(step string) error
 }
 
 // clock returns the current time.
@@ -87,7 +101,75 @@ func newOSCLI() *cli {
 		approve:          confirm.New().ApproveWithDialog,
 		terminalFallback: terminalApprovalBuild && runtime.GOOS != "darwin" && runtime.GOOS != "windows",
 		secretStore:      platformSecret,
+		showSecret:       confirm.ShowSecret,
+		enterSecret:      confirm.EnterSecret,
+		secretDialog:     confirm.SecretDialogAvailable,
+		readHidden: func() (string, error) {
+			b, err := term.ReadPassword(int(os.Stdin.Fd()))
+			fmt.Fprintln(os.Stdout)
+			return string(b), err
+		},
 	}
+}
+
+// cliSecrets shows and reads recovery codes for authcli: in system
+// dialogs, or, in a build with the warded_terminal_approval tag where no
+// dialog can be shown, in the terminal after a warning.
+type cliSecrets struct {
+	c        *cli
+	terminal bool
+}
+
+func (s *cliSecrets) Available() error {
+	if s.c.secretDialog == nil {
+		return errors.New("no dialog is configured")
+	}
+	err := s.c.secretDialog()
+	if err != nil && errors.Is(err, confirm.ErrNoChannel) && s.c.terminalFallback && s.c.readHidden != nil {
+		fmt.Fprintf(s.c.out, "No system dialog can be shown here (%v).\n", err)
+		fmt.Fprintln(s.c.out, "WARNING: showing and typing recovery codes in the terminal does not protect against "+
+			"programs running as your user (including AI agents with a shell tool). Only continue if you typed this "+
+			"command yourself.")
+		s.terminal = true
+		return nil
+	}
+	return err
+}
+
+func (s *cliSecrets) Show(ctx context.Context, title, body, secret string) error {
+	if s.terminal {
+		fmt.Fprintf(s.c.out, "\n%s\n\n    %s\n\n", body, secret)
+		_, err := s.c.prompt("Press Enter once you have written it down: ")
+		return err
+	}
+	if s.c.showSecret == nil {
+		return errors.New("no dialog is configured")
+	}
+	return secretDialogErr(s.c.showSecret(ctx, title, body, secret))
+}
+
+func (s *cliSecrets) Enter(ctx context.Context, title, body string) (string, error) {
+	if s.terminal {
+		fmt.Fprintf(s.c.out, "\n%s\nCode (not shown as you type): ", body)
+		return s.c.readHidden()
+	}
+	if s.c.enterSecret == nil {
+		return "", errors.New("no dialog is configured")
+	}
+	text, err := s.c.enterSecret(ctx, title, body)
+	return text, secretDialogErr(err)
+}
+
+func secretDialogErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, confirm.ErrExpired):
+		return errors.New("the dialog expired")
+	case errors.Is(err, confirm.ErrNoChannel):
+		return fmt.Errorf("no system dialog can be shown: %w", err)
+	}
+	return errors.New("the dialog was cancelled")
 }
 
 // errNoTerminal is returned by commands that must be run in a terminal.

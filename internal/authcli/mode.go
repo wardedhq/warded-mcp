@@ -5,8 +5,10 @@ package authcli
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"slices"
 	"strconv"
@@ -190,6 +192,9 @@ func (e *Env) StatusLines(ctx context.Context, w io.Writer, p policy.Policy) {
 		owner = "none"
 	}
 	fmt.Fprintf(w, "Owner:      %s        Gateway: %s\n", shortDID(owner), shortDID(g))
+	for _, l := range e.wardedWarnings(snap) {
+		fmt.Fprintf(w, "Warning:    %s\n", l)
+	}
 	now := e.now()
 	var agents []string
 	for _, a := range snap.Agents {
@@ -452,6 +457,12 @@ func DeleteAgentItems(secret func(string) keystore.SecretStore, dataDir string, 
 	if forgetOwner {
 		if err := ownerkey.Forget(secret(keystore.OwnerAccountFor(dataDir, platformDefault))); err != nil {
 			errs = append(errs, fmt.Errorf("delete the owner identity: %w", err))
+		}
+		if err := ownerkey.Forget(secret(keystore.OwnerNextAccountFor(dataDir, platformDefault))); err != nil {
+			errs = append(errs, fmt.Errorf("delete the next owner key: %w", err))
+		}
+		if err := os.Remove(KELPath(dataDir)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
 		}
 	}
 	return errs

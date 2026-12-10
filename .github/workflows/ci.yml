@@ -86,7 +86,7 @@ jobs:
     env:
       # The commit of github.com/wardedhq/warded/protocol in go.mod; update
       # both together (the first step checks that they match).
-      WARDED_COMMIT: a8f89c249cf2c66172fdd08404e19980b5683b787d178e57c59f26e4893b9657
+      WARDED_COMMIT: d1d0362998d9548096518f428fe6f23a3097e40cad590023310af195ef2370d6
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

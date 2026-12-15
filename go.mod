@@ -17,7 +17,7 @@ require (
 	github.com/zalando/go-keyring v0.2.8
 	go.mau.fi/libsignal v0.2.3
 	go.mau.fi/whatsmeow v0.0.0-20261202155347-f9f3b1a41006
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.48.0
 	google.golang.org/protobuf v1.36.12
 )

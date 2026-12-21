@@ -11,8 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,13 +46,6 @@ type Secrets interface {
 var ErrNoDialog = errors.New("recovery codes are shown and typed only in system dialogs, never in the terminal, and " +
 	"no dialog can be shown here; nothing was changed. Run the command from your desktop session (on Linux: with a " +
 	"display and zenity, qarma or matedialog installed in /usr/bin)")
-
-// KELFile is the name of the file, in the data directory, that holds the
-// key events of a did:warded owner held here. It holds no secret.
-const KELFile = "owner-kel.json"
-
-// KELPath returns the path of the owner's key event log file.
-func KELPath(dataDir string) string { return filepath.Join(dataDir, KELFile) }
 
 // maxLogCopy is the largest `owner log export` file read (L1).
 const maxLogCopy = 64 << 20
@@ -97,45 +88,6 @@ func heldEnvelopes(snap *authstore.Snapshot, x string) [][]byte {
 	return out
 }
 
-// writeKEL rewrites owner-kel.json from the key events held for x, when
-// they verify VALID (temporary file, then rename; mode 0600).
-func (e *Env) writeKEL(snap *authstore.Snapshot, x string) error {
-	k, err := ownerkey.HeldKEL(snap, x)
-	if err != nil {
-		return err
-	}
-	if k.Result.Verdict != keylog.Valid {
-		return fmt.Errorf("the key events of %s do not verify (%s %s), so %s was not written", x, k.Result.Verdict,
-			k.Code(), KELFile)
-	}
-	return writeFileAtomic(KELPath(e.DataDir), k.Bytes)
-}
-
-func writeFileAtomic(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer func() { _ = os.Remove(tmp) }()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
-
 // resolveCeremony is W1: it finishes or discards an owner ceremony that a
 // crash interrupted (design §4.6.2). C is "the candidate item exists" and
 // P "a rotation is prepared":
@@ -144,9 +96,14 @@ func writeFileAtomic(path string, data []byte) error {
 //   - C, not P, committed (the pinned owner is the candidate's identity,
 //     and the candidate's key is the tip's, committed after the candidate
 //     was written): promote it;
-//   - C, not P, otherwise: nothing was signed with it; delete it;
+//   - C, not P, otherwise: this database records nothing signed with it;
+//     delete it;
 //   - P, not C: the next key was lost, the payload can never be signed;
 //     delete P.
+//
+// A database known to be older than the keychain or owner-kel.json proves
+// nothing in the last two cases: both are left, and the command says that
+// the database is behind.
 func (e *Env) resolveCeremony(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot) (*authstore.Snapshot, error) {
 	next := e.nextSecret()
 	cand, cerr := ownerkey.OpenItem(next)
@@ -156,7 +113,13 @@ func (e *Env) resolveCeremony(ctx context.Context, as *authstore.Store, snap *au
 	}
 	payload, hasP := snap.PendingRotation()
 	switch {
+	case !hasC && !hasP:
+		return snap, nil
 	case hasC && hasP && cerr == nil:
+		return snap, nil
+	case hasC && !hasP && cerr == nil && committed(snap, cand):
+		return snap, e.promote(ctx, as, snap, cand)
+	case e.databaseBehind(snap) != nil:
 		return snap, nil
 	case hasP:
 		id := "(unreadable)"
@@ -178,15 +141,12 @@ func (e *Env) resolveCeremony(ctx context.Context, as *authstore.Store, snap *au
 			"before the rotation was recorded. Nothing was signed with it, and the recovery codes it showed are void; " +
 			"your current codes still count. Start again with `warded owner rotate`.")
 		return as.Snapshot(ctx)
-	case hasC && cerr == nil && committed(snap, cand):
-		return snap, e.promote(ctx, as, snap)
-	case hasC:
-		if err := deleteItem(next); err != nil {
-			return nil, fmt.Errorf("delete the unfinished owner key: %w", err)
-		}
-		e.println("An owner ceremony interrupted before it was recorded was discarded: nothing was signed with its key. " +
-			"The recovery codes it showed are void: destroy them. Your earlier codes, if any, still count.")
 	}
+	if err := deleteItem(next); err != nil {
+		return nil, fmt.Errorf("delete the unfinished owner key: %w", err)
+	}
+	e.println("An interrupted owner ceremony that this database does not record was discarded, with the key it had made. " +
+		"The recovery codes it showed are void: destroy them. Your earlier codes, if any, still count.")
 	return snap, nil
 }
 
@@ -214,19 +174,28 @@ func committed(snap *authstore.Snapshot, cand ownerkey.Item) bool {
 	return false
 }
 
-// promote is R9 (and I8, MG9): the candidate becomes the owner item, which
-// destroys the previous key; then the files that follow the owner are
-// rewritten.
-func (e *Env) promote(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot) error {
-	o, err := ownerkey.Promote(e.ownerSecret(), e.nextSecret())
+// promote is R9 (and I8, MG9) after a crash: the candidate cand, just read
+// and found committed, becomes the owner item, which destroys the previous
+// key; then the files that follow the owner are rewritten.
+func (e *Env) promote(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot, cand ownerkey.Item) error {
+	o, err := ownerkey.Promote(e.ownerSecret(), e.nextSecret(), cand)
 	if err != nil {
 		return fmt.Errorf("finish the owner ceremony: %w", err)
 	}
 	if err := o.Sync(snap, e.now().Unix()); err != nil {
 		e.printf("Note: the keychain could not record the signing-log head (%v); the next owner command does.\n", err)
 	}
-	if err := e.writeKEL(snap, o.Issuer()); err != nil {
-		e.printf("Note: %v.\n", err)
+	e.printf("Finished an owner ceremony that was interrupted after it was recorded: the key in your keychain is the "+
+		"current key of %s, and the recovery codes the ceremony showed are the ones that count.\n", o.Issuer())
+	k, err := ownerkey.HeldKEL(snap, o.Issuer())
+	if err == nil {
+		err = e.checkKELFile(k)
+	}
+	if err == nil {
+		err = e.repairKEL(k)
+	}
+	if err != nil {
+		e.printf("Warning: %v.\n", e.kelNotWritten(err))
 	}
 	for _, a := range snap.Agents {
 		if a.Status == authstore.AgentEnabled {
@@ -235,8 +204,6 @@ func (e *Env) promote(ctx context.Context, as *authstore.Store, snap *authstore.
 			}
 		}
 	}
-	e.printf("Finished an owner ceremony that was interrupted after it was recorded: the key in your keychain is the "+
-		"current key of %s.\n", o.Issuer())
 	return nil
 }
 
@@ -244,6 +211,10 @@ func (e *Env) promote(ctx context.Context, as *authstore.Store, snap *authstore.
 // W2–W6 of a signing command.
 func (e *Env) wardedOwner(snap *authstore.Snapshot) (*ownerkey.Owner, *ownerkey.KEL, error) {
 	if _, ok := snap.PendingRotation(); ok {
+		// Finishing what an older database has prepared is no way out.
+		if err := e.databaseBehind(snap); err != nil {
+			return nil, nil, err
+		}
 		return nil, nil, ownerkey.ErrRotationPending
 	}
 	o, err := ownerkey.Open(e.ownerSecret())
@@ -257,18 +228,26 @@ func (e *Env) wardedOwner(snap *authstore.Snapshot) (*ownerkey.Owner, *ownerkey.
 		return nil, nil, fmt.Errorf("load the owner identity: %w", err)
 	}
 	k, err := ownerkey.CheckWarded(snap, o, e.now().Unix())
-	if errors.Is(err, ownerkey.ErrLogBehind) {
-		return nil, nil, errLogBehind
+	switch {
+	case errors.Is(err, ownerkey.ErrLogBehind):
+		return nil, nil, errLogBehindWarded
+	case errors.Is(err, ownerkey.ErrKeyNotCurrent):
+		// `owner recover` is not the way out of an older database.
+		if behind := e.databaseBehind(snap); behind != nil {
+			return nil, nil, behind
+		}
+		return nil, nil, err
+	case err != nil:
+		return nil, nil, err
 	}
-	if err != nil {
+	if err := e.checkKELFile(k); err != nil {
 		return nil, nil, err
 	}
 	// owner-kel.json is rewritten after every ceremony; a crash right after
-	// the keychain was updated can leave it behind: bring it up to date.
-	if cur, err := os.ReadFile(KELPath(e.DataDir)); err != nil || !bytes.Equal(cur, k.Bytes) {
-		if err := writeFileAtomic(KELPath(e.DataDir), k.Bytes); err != nil {
-			e.printf("Note: %s could not be written (%v).\n", KELFile, err)
-		}
+	// the keychain was updated, or a failed write, can leave it behind.
+	if err := e.repairKEL(k); err != nil {
+		e.printf("Note: %s could not be written (%v): keep every recovery code, the earlier ones too, until it is.\n",
+			KELPath(e.DataDir), err)
 	}
 	return o, k, nil
 }
@@ -417,49 +396,14 @@ func (e *Env) renewalTime(snap *authstore.Snapshot, x string) (time.Time, error)
 		ownerkey.Timestamp(unixTime(last)))
 }
 
-// heldDelegations returns the delegations of x held here, by id.
-func heldDelegations(snap *authstore.Snapshot, x string) map[string]ownerkey.Statement {
-	out := map[string]ownerkey.Statement{}
-	for _, d := range snap.Delegations {
-		if d.Issuer != x {
-			continue
-		}
-		if s, ok := ownerkey.ParseStatement(authstore.LogDelegation, d.Bytes); ok {
-			out[s.ID] = s
-		}
-	}
-	return out
-}
-
-// declaredStatements returns the statements of the local signing log
-// signed by a key of declared that still matter at now: unexpired
-// delegations, and statuses.
-func declaredStatements(snap *authstore.Snapshot, x string, declared []string, now int64) []ownerkey.Statement {
-	var out []ownerkey.Statement
-	for _, s := range ownerkey.LogStatements(snap) {
-		if s.Issuer != x || !slices.Contains(declared, s.Key) {
-			continue
-		}
-		if s.Kind == authstore.LogDelegation && s.NotAfter < now {
-			continue
-		}
-		out = append(out, s)
-	}
-	return out
-}
-
-func statementLine(s ownerkey.Statement) string {
-	if s.Kind == authstore.LogStatus {
-		return "status " + shortID(s.ID)
-	}
-	return fmt.Sprintf("permission %s (ends %s)", shortID(s.ID), ownerkey.Timestamp(unixTime(s.NotAfter)))
-}
-
 // logCopy is what an off-host copy of the owner signing log confirms
 // (L1–L6).
 type logCopy struct {
 	confirmed []ownerkey.Statement
 	ids       map[string]bool // ids of the confirmed statements
+	// revoked is what the confirmed statuses revoke among the permissions
+	// that the copy lists, with the end of each (Unix seconds).
+	revoked map[string]int64
 }
 
 // readLogCopy checks an `owner log export` file (L1–L6) against the key
@@ -537,7 +481,13 @@ func readLogCopy(path, x string, k *ownerkey.KEL, local []authstore.LogEntry, sa
 			}
 		}
 	}
-	out := &logCopy{ids: map[string]bool{}}
+	out := &logCopy{ids: map[string]bool{}, revoked: map[string]int64{}}
+	ends := map[string]int64{} // of every permission of the copy, its object kept or not
+	for _, l := range lines {
+		if l.Kind == authstore.LogDelegation && l.NotAfter != "" {
+			ends[l.ObjectID], _ = authstore.UnixTime(l.NotAfter)
+		}
+	}
 	for i, l := range lines {
 		if l.Kind != authstore.LogDelegation && l.Kind != authstore.LogStatus || len(l.Object) == 0 ||
 			string(l.Object) == "null" {
@@ -558,6 +508,11 @@ func readLogCopy(path, x string, k *ownerkey.KEL, local []authstore.LogEntry, sa
 		}
 		out.confirmed = append(out.confirmed, s)
 		out.ids[s.ID] = true
+		for _, id := range s.Revoked {
+			if end, ok := ends[id]; ok {
+				out.revoked[id] = end
+			}
+		}
 	}
 	return out, nil
 }
@@ -575,6 +530,21 @@ func (e *Env) OwnerKELExport(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if snap.OwnerMode() == authstore.OwnerModeWarded {
+		release, err := e.lockOwner()
+		if err != nil {
+			return err
+		}
+		defer release()
+		if snap, _, err = e.snapshot(ctx, as); err != nil { // as of the lock
+			return err
+		}
+		// W1: a key event leaves this computer only once its key is in the
+		// keychain, so an interrupted ceremony is finished first.
+		if snap, err = e.resolveCeremony(ctx, as, snap); err != nil {
+			return err
+		}
+	}
 	x := snap.Owner()
 	if mode := snap.OwnerMode(); x == "" || !strings.HasPrefix(x, "did:warded:") ||
 		mode != authstore.OwnerModeWarded && mode != authstore.OwnerModeDID {
@@ -586,6 +556,16 @@ func (e *Env) OwnerKELExport(ctx context.Context, args []string) error {
 	}
 	if k.Result.Verdict != keylog.Valid {
 		return fmt.Errorf("the key events of %s do not verify (%s %s); nothing was written", x, k.Result.Verdict, k.Code())
+	}
+	if snap.OwnerMode() == authstore.OwnerModeWarded {
+		if err := e.databaseBehind(snap); err != nil {
+			return fmt.Errorf("this database does not hold the latest key events of your identity; nothing was "+
+				"written: %w", err)
+		}
+		if err := e.repairKEL(k); err != nil {
+			e.printf("Warning: %s could not be written (%v). Keep the file this command writes, off this computer.\n",
+				KELPath(e.DataDir), err)
+		}
 	}
 	f, err := os.OpenFile(args[1], os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -686,12 +666,40 @@ func (e *Env) wardedWarnings(snap *authstore.Snapshot) []string {
 		out = append(out, fmt.Sprintf("the key events of your owner identity take %s, which every request carries "+
 			"(at most %d KiB)", sizeText(len(k.Bytes)), ownerkey.MaxKELBytes>>10))
 	}
-	if _, ok := snap.PendingRotation(); !ok && e.Secret != nil {
-		if it, err := ownerkey.OpenItem(e.ownerSecret()); err == nil && ownerkey.KeyOf(it) != k.Current() {
-			out = append(out, ownerkey.ErrKeyNotCurrent.Error())
-		} else if errors.Is(err, ownerkey.ErrNoOwner) {
-			out = append(out, "the key of your owner identity is not in your keychain: run `warded owner recover`")
-		}
+	return append(out, e.wardedStateWarnings(snap, k)...)
+}
+
+// wardedStateWarnings compares the database with what this computer keeps
+// beside it: the owner item and owner-kel.json. The order matters: an older
+// database also shows a key that is not its current one, and `owner
+// recover` is not the way out of that.
+func (e *Env) wardedStateWarnings(snap *authstore.Snapshot, k *ownerkey.KEL) []string {
+	if e.Secret == nil {
+		return nil
 	}
-	return out
+	_, pending := snap.PendingRotation()
+	ss := e.ownerSecret()
+	it, err := ownerkey.OpenItem(ss)
+	switch {
+	case errors.Is(err, ownerkey.ErrNoOwner):
+		if pending {
+			return nil // a recovery under way
+		}
+		return []string{"the key of your owner identity is not in your keychain: run `warded owner recover`"}
+	case errors.Is(err, ownerkey.ErrCorrupt) || err == nil && it.IdentityDID() != snap.Owner():
+		return []string{ownerkey.ErrOwnerItem.Error()}
+	case err != nil:
+		return nil
+	}
+	if err := e.databaseBehind(snap); err != nil {
+		return []string{err.Error()}
+	}
+	if !pending && ownerkey.KeyOf(it) != k.Current() {
+		return []string{ownerkey.ErrKeyNotCurrent.Error()}
+	}
+	if e.DataDir != "" && KELFileLacks(e.DataDir, k.X, envelopes(k)) {
+		return []string{fmt.Sprintf("%s lacks key events of your owner identity: run `warded owner kel export --out "+
+			"FILE`, and keep every recovery code until then", KELPath(e.DataDir))}
+	}
+	return nil
 }

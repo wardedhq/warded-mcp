@@ -54,6 +54,49 @@ func readKELEvent(e canonical.Value) kelEvent {
 var errKELChanged = errors.New("the key events held for your owner changed while this command ran; " +
 	"nothing was imported. Run it again")
 
+// planBundleKEL applies the policy of `owner kel import` to the key events
+// of the owner that an agreement bundle carries, evs: anyone who holds the
+// agreement can send a bundle, and these events decide which keys count for
+// the owner. It returns what there is to import, nil for nothing new.
+//
+// Events that an owner held here does not have are refused: this computer
+// makes them, so the identity was rotated elsewhere, or this database is an
+// older one.
+func (e *Env) planBundleKEL(snap *authstore.Snapshot, evs []authstore.KeyEvent) (*kelImport, error) {
+	owner := snap.Owner()
+	if len(evs) == 0 {
+		return nil, nil
+	}
+	vals := make([]canonical.Value, len(evs))
+	for i, ev := range evs {
+		v, err := canonical.Parse(ev.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		vals[i] = v
+	}
+	imp, err := planKELImport(owner, heldEvents(snap, owner), canonical.Encode(keylog.Log(vals...)))
+	if err != nil {
+		return nil, fmt.Errorf("the bundle carries key events of your owner that cannot be imported: %w, and the "+
+			"agreement was not added", err)
+	}
+	if len(imp.add) == 0 {
+		return nil, nil
+	}
+	e.printFork(imp)
+	if snap.OwnerMode() != authstore.OwnerModeWarded {
+		return imp, nil
+	}
+	for _, ev := range imp.add {
+		k := imp.events[ev.ID]
+		e.printf("Unknown here: event %s (sequence %d, %s).\n", ev.ID, k.sequence, keyText(k.key))
+	}
+	return nil, fmt.Errorf("the bundle carries %s of your owner identity that this computer, which signs for it, does not "+
+		"hold: someone rotated it elsewhere with your recovery codes, or this database was restored from a backup. The "+
+		"agreement was not added. If it was you, take control again here with your latest key events: `warded owner "+
+		"recover --kel FILE`", plural(len(imp.add), "key event", "key events"))
+}
+
 // unreadable reports whether code is a note of K1 or K4: an element this
 // version cannot read (RFC-0002 §6.1).
 func unreadable(code string) bool {

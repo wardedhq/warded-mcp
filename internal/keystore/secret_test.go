@@ -53,6 +53,32 @@ func TestMemorySecret(t *testing.T) {
 	}
 }
 
+// Create never writes into an item that exists: the caller that needs a new
+// one deletes it first.
+func TestMemorySecretCreate(t *testing.T) {
+	s := NewMemorySecret()
+	for _, n := range []int{0, MaxSecretSize + 1} {
+		if err := s.Create(make([]byte, n)); !errors.Is(err, ErrTooLarge) {
+			t.Errorf("Create(%d bytes) = %v, want ErrTooLarge", n, err)
+		}
+	}
+	if err := s.Create([]byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Create([]byte("two")); !errors.Is(err, ErrExists) {
+		t.Fatalf("Create over an item: %v", err)
+	}
+	if b, err := s.Load(); err != nil || string(b) != "one" {
+		t.Fatalf("after a refused Create: %q %v", b, err)
+	}
+	if err := s.Delete(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Create([]byte("two")); err != nil {
+		t.Fatalf("Create after Delete: %v", err)
+	}
+}
+
 func TestSecretEncoding(t *testing.T) {
 	for _, n := range []int{1, 33, MaxSecretSize} {
 		b := bytes.Repeat([]byte{0xa5}, n)

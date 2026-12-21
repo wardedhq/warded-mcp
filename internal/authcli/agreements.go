@@ -323,8 +323,26 @@ func (e *Env) AgreementAdd(ctx context.Context, args []string) error {
 		e.printf("  %s: %s\n", display(x.Role), e.actorLabel(snap, h, x.Actor))
 	}
 	e.printf("State now: %s\n", stateLine(res))
+	// The owner's own key events go through the policy of `owner kel
+	// import`; those of the other participants are only evidence.
+	var own []authstore.KeyEvent
+	p.events = slices.DeleteFunc(p.events, func(k authstore.KeyEvent) bool {
+		if k.Identity == owner {
+			own = append(own, k)
+		}
+		return k.Identity == owner
+	})
+	imp, err := e.planBundleKEL(snap, own)
+	if err != nil {
+		return err
+	}
 	if err := e.ConfirmCode("To add it"); err != nil {
 		return err
+	}
+	if imp != nil {
+		if err := e.approveKEL(ctx, imp, "The agreement carries key events of your owner that are not held here. "); err != nil {
+			return err
+		}
 	}
 	held := func(id string, ids []string) bool { return slices.Contains(ids, id) }
 	var heldD, heldS, heldK, heldC []string
@@ -375,12 +393,18 @@ func (e *Env) AgreementAdd(ctx context.Context, args []string) error {
 				}
 			}
 		}
+		if imp != nil {
+			return imp.put(tx)
+		}
 		return nil
 	})
 	if err != nil {
 		return explainTamper(err)
 	}
 	e.printf("Added the agreement %s with %s.\n", h.title(), e.withLabel(snap, h))
+	if imp != nil {
+		e.printImported(imp)
+	}
 	return nil
 }
 

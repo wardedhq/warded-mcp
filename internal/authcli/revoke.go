@@ -371,6 +371,17 @@ func (e *Env) signRevocation(ctx context.Context, as *authstore.Store, mode stri
 	if mode != authstore.OwnerModeKey && mode != authstore.OwnerModeWarded {
 		return nil
 	}
+	// Not before: the agent must be disabled here at once, whatever another
+	// command is doing. An owner ceremony under way then sees what was
+	// revoked when it prepares what it signs.
+	if e.DataDir != "" {
+		release, err := LockOwner(e.DataDir)
+		if err != nil {
+			return fmt.Errorf("%s is disabled here, but its revocation is not signed yet: %w. Once that command is "+
+				"finished, run `warded agent revoke %s` again, which signs it", r.name, err, r.name)
+		}
+		defer release()
+	}
 	if mode == authstore.OwnerModeWarded {
 		snap, err := as.Snapshot(ctx)
 		if err != nil {
@@ -381,6 +392,12 @@ func (e *Env) signRevocation(ctx context.Context, as *authstore.Store, mode stri
 		}
 		if _, _, err := e.wardedOwner(snap); err != nil { // W2–W6
 			return fmt.Errorf("%s is disabled here, but its revocation cannot be signed: %w", r.name, err)
+		}
+	}
+	if snap, err := as.Snapshot(ctx); err == nil {
+		if _, ok := pendingMigration(snap); ok {
+			e.println("Note: an interrupted `warded owner migrate --revoke-old` had revoked the permissions of your other " +
+				"agents here too. They stay revoked: grant them again with `warded agent grant NAME`.")
 		}
 	}
 	behind := func() error {

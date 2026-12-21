@@ -63,6 +63,16 @@ func (i *memItem) Store(k []byte) error {
 	return nil
 }
 
+func (i *memItem) Create(k []byte) error {
+	i.m.mu.Lock()
+	defer i.m.mu.Unlock()
+	if _, ok := i.m.keys[i.account]; ok {
+		return keystore.ErrExists
+	}
+	i.m.keys[i.account] = bytes.Clone(k)
+	return nil
+}
+
 func (i *memItem) Delete() error {
 	i.m.mu.Lock()
 	defer i.m.mu.Unlock()

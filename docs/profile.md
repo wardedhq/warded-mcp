@@ -199,7 +199,12 @@ allowlists and the user's approval authorize every call, as in `off`.
   ([EVIDENCE.md](EVIDENCE.md)). A check that is not allowed also writes an
   `authority.preview` audit entry, with the detail of `authority.denied`.
   These share the cap of the refusals of `require` (30 a minute per agent,
-  then one count); an allowed check is always recorded.
+  then one entry marked `capped=1`; the others are only counted); an allowed
+  check is always recorded. What was only counted is reported as
+  `suppressed=N` on the agent's first entry, in a later minute, of the same
+  kind (`authority.denied` or `authority.preview`) for the same kind of call
+  (a send, or any other call), so that the counts of `warded status` stay
+  apart.
 - **Failures never block.** If preview cannot check or record a call, the
   call runs as in `off`, `warded serve` logs the error, and an
   `authority.preview` entry counts it (`code=E_REQ_INTERNAL`, `unchecked=N`,

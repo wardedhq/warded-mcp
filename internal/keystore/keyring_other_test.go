@@ -115,4 +115,17 @@ func TestKeyringSecretMock(t *testing.T) {
 	if err := s.Delete(); err != nil {
 		t.Fatalf("Delete missing: %v", err)
 	}
+	if err := s.Create(b); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := s.Create([]byte("another")); !errors.Is(err, ErrExists) {
+		t.Fatalf("Create over an item: %v", err)
+	}
+	if got, err := s.Load(); err != nil || string(got) != string(b) {
+		t.Fatalf("after a refused Create: %q, %v", got, err)
+	}
+	keyring.MockInitWithError(errors.New("secret service locked"))
+	if err := s.Create(b); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Create with backend error: %v, want ErrUnavailable", err)
+	}
 }

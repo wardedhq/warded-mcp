@@ -253,8 +253,10 @@ Cases:
   and statuses the rotation seals keep counting, so whatever the thief
   signed stops counting for everyone who holds the new key events.
   `warded owner rotate --compromised` and `warded owner recover` seal only
-  what a copy of the signing log kept off this computer confirms (`--log`):
-  without one, earlier grants stop counting too and must be signed again.
+  what a copy of the signing log kept off this computer confirms (`--log`),
+  and never a revoked permission: without one, earlier grants stop counting
+  too. The command lists them, and how to sign them again once you checked
+  each agent.
   Residual risks: the thief can sign statuses that revoke, for good, the
   permissions the stolen key signed (denial of service, not a grant of
   authority); and whoever holds older bundles without the new key events
@@ -265,8 +267,10 @@ Cases:
   says to use it only when the key cannot have been copied.
 - **Recovery codes.** They are shown and typed back only in system
   dialogs, never written to the terminal, the database, the audit log or a
-  file (a test scans all of them for every code), and m of the n codes of
-  the current state are needed to rotate. An AI app or a script driving
+  file (a test looks for every code, and every owner key, in the output, in
+  each decrypted row of the database, the audit log included, and in every
+  file), and m of the n codes of the current state are needed to rotate. An
+  AI app or a script driving
   the terminal cannot read them, and cannot rotate without them. Codes
   typed on a computer where malware captures input are captured: with m
   codes of a state, the attacker can later fork the identity from it, and
@@ -276,25 +280,45 @@ Cases:
   warning.
 - **A rolled-back database or keychain item (`did:warded` held here).**
   Key events are entries of the owner signing log, so a database older
-  than the keychain's record refuses to sign, and a keychain item whose key
-  is not the current one refuses too (`warded owner recover`). A
-  consistent restore of the whole machine (database and keychain) rewinds
-  the identity locally: the gateway signs with a key that a later rotation
-  retired, and its own key events say VALID; relying parties that hold the
-  newer events judge those signatures by them. Rotating from there needs
-  codes of the restored state, which the user was told to destroy.
+  than the keychain's record refuses to sign, and so does one that lacks
+  key events that `owner-kel.json` holds. A keychain item whose key is not
+  the current one refuses too: `warded owner recover` rotates again, but
+  only when the key events it has know that key. If they do not, they are
+  older than it, and it signs nothing: a second rotation of a state already
+  left would fork the identity. A consistent restore of the whole machine
+  (database, files and keychain) rewinds the identity locally: the gateway
+  signs with a key that a later rotation retired, and its own key events say
+  VALID; relying parties that hold the newer events judge those signatures
+  by them. Rotating from there needs codes of the restored state, which the
+  user was told to destroy.
 - **An interrupted ceremony.** The rotation is recorded in the database
   before anything is signed, the next key waits in its own keychain item
   (`owner-key-next`), and a resumed rotation signs the same event: a crash
   at any step is finished or discarded by the next owner command, and the
-  gateway never signs two rotations of one state. `--abandon` discards a
-  prepared rotation; if a signed copy of it leaked from a process that
-  died, it forks the identity.
+  gateway never signs two rotations of one state. What an owner command
+  commits is on the disk (not only in a cache) before the previous key is
+  destroyed and before anything it signed is given out, so that a power
+  loss cannot undo it. `--abandon` discards a prepared rotation; if a
+  signed copy of it leaked from a process that died, it forks the identity.
+- **Two owner commands at once.** A ceremony waits in its dialogs for
+  minutes. A lock file (`owner.lock` in the data directory) lets one
+  command at a time use the owner identity, `warded reset` included, and
+  what the ceremony read is checked again in the transaction that prepares
+  or records it. The lock coordinates warded's own commands: it does not
+  stop another program of the same user.
+- **A lost key event log.** The key events are not secret, but nobody can
+  check, rotate or recover the identity without the latest ones. They are
+  in the database and in `owner-kel.json`, which warded never replaces with
+  a log that lacks events it holds; `warded reset` refuses to delete the
+  database while the file lacks some of its events. A copy off this
+  computer is up to you.
 - **Migration.** `warded owner migrate` claims no succession between the
   identities: grants of the old owner are refused here (`E_REQ_OWNER`)
   and stay valid elsewhere unless `--revoke-old` revokes them; consents of
-  the old owner lapse within 7 days. Counterparties must be told out of
-  band; agreements that name the old owner do not move.
+  the old owner lapse within 7 days. Grants whose key was declared
+  compromised are not signed again, and those signed on a branch of a fork
+  only after the dialog listed each of them. Counterparties must be told out
+  of band; agreements that name the old owner do not move.
 - **Stolen recovery codes (`did:warded`).** Whoever holds enough rotation
   keys of an earlier state of the owner identity can sign a second
   rotation from it: a fork. `warded owner kel import` shows a fork in
@@ -302,13 +326,16 @@ Cases:
   on approval, as evidence: every check then refuses keys introduced at the
   fork or after it (`E_KEL_DUPLICITY`), and no key of the identity is
   current, so no new permission or status of it can be added. No rule
-  picks a branch: start a new identity (`warded owner migrate
-  --from-warded` for an owner held here, which refuses to sign anything
-  with a forked identity). The import checks the file's key
-  events together with those already held, and refuses them, storing
-  nothing, when they are not valid together, leave a gap or hold an
-  element this version cannot read: stored, they would only make every
-  check of the owner's keys INDETERMINATE.
+  picks a branch: start a new identity. For an owner held here
+  (`warded owner migrate --from-warded`), a fork that a file or an agreement
+  shows is explained and not stored: this computer keeps signing on its own
+  branch, and whoever has both rotations accepts none of it. The import
+  checks the file's key events together with those already held, and refuses
+  them, storing nothing, when they are not valid together, leave a gap or
+  hold an element this version cannot read: stored, they would only make
+  every check of the owner's keys INDETERMINATE. The owner's key events in
+  an agreement bundle, which anyone who holds the agreement can send, follow
+  the same rules and need the same approval.
 - **Selective rollback.** Each row of the permission data carries a MAC,
   and the set of rows carries a MAC bound to the newest `authority.changed`
   entry of the HMAC-chained audit log. Putting back, deleting or adding any
@@ -419,7 +446,10 @@ With per-agent permissions:
   identity, the head of its signing log and the permissions it revoked),
   `owner-key-next` (for a `did:warded` owner held here, the next key while
   a rotation is in progress) and `agent-key:NAME` (one per agent). Outside
-  the default data directory their names carry a hash of the directory.
+  the default data directory their names carry a hash of the directory. A
+  new owner key is always stored in an item that warded creates, never in
+  one that is already there, whose access control list another program may
+  have chosen.
   Each item holds at most 1900 bytes on every platform, which bounds the
   owner's unexpired permissions to 90 at a time (89 for a `did:warded`
   owner, whose item also names the identity; a command that would exceed

@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -264,30 +263,23 @@ func TestWardedOwnerHardRotation(t *testing.T) {
 		t.Fatalf("%d events after refused rotations", n)
 	}
 
-	// No code and no seed outside the dialogs (T-A4).
-	var secrets []string
+	// No code and no seed outside the dialogs (T-A4). See also
+	// TestNoSecretLeavesTheDialogs.
+	secrets := []secretForms{formsOf(it.Seed, ""), formsOf(h.ownerItem().Seed, "")}
 	for _, codes := range hu.shown {
 		for _, c := range codes {
 			s, err := recovery.Parse(c)
 			if err != nil {
 				t.Fatal(err)
 			}
-			seed := s.Seed()
-			secrets = append(secrets, c, strings.ReplaceAll(c, "-", ""), hex.EncodeToString(seed))
+			secrets = append(secrets, formsOf(s.Seed(), c))
 		}
 	}
-	secrets = append(secrets, hex.EncodeToString(h.ownerItem().Seed), hex.EncodeToString(it.Seed))
-	scan := map[string]string{"stdout": outs.String()}
-	_ = filepath.WalkDir(filepath.Dir(h.p.DataDir), func(path string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			b, _ := os.ReadFile(path)
-			scan[path] = string(b)
-		}
-		return nil
-	})
-	for where, text := range scan {
+	all := h.everything()
+	all["the output"] = []byte(outs.String())
+	for where, data := range all {
 		for _, s := range secrets {
-			if strings.Contains(strings.ToUpper(text), strings.ToUpper(s)) {
+			if s.in(data) {
 				t.Errorf("a secret is in %s", where)
 			}
 		}
@@ -336,11 +328,17 @@ func TestWardedRotateVariants(t *testing.T) {
 	if code := h.gateOK("bob", alice, t0.Add(9*time.Minute)); code != profile.CodeOK {
 		t.Fatalf("gate after --compromised --log: %s", code)
 	}
+	h.must(cmdAgent, []string{"add", "carol"})
+	h.must(cmdAgent, []string{"grant", "carol", "--read", bobChat, "--for", "1h"}, "")
 	h.setClock(t0.Add(10 * time.Minute))
 	r = h.mustW(hu.use(3, 0, 1), cmdOwner, []string{"rotate", "--compromised"})
 	tip = h.ownerKEL().Tip()
-	if len(tip.Seals) != 0 || !strings.Contains(r.out, "NOT confirmed") || !strings.Contains(r.out, "stop counting") {
+	if len(tip.Seals) != 0 || !strings.Contains(r.out, "NOT confirmed by a copy of the log: it stops counting") ||
+		!strings.Contains(r.out, "These permissions stop counting") {
 		t.Fatalf("compromised: %+v\n%s", tip, r.out)
+	}
+	if code := h.gateOK("carol", bobChat, t0.Add(11*time.Minute)); code != "E_KEY_COMPROMISED" {
+		t.Fatalf("gate for a permission that is not confirmed: %s", code)
 	}
 	// The grant, signed by K0, was sealed by the rotation that declared K0:
 	// a later rotation that seals nothing does not change that.
@@ -718,8 +716,15 @@ func TestWardedReset(t *testing.T) {
 		t.Fatalf("init without --warded: %v", r.err)
 	}
 	// Key events that end before the key in the keychain: not reused.
+	latest := mustRead(t, authcli.KELPath(h.p.DataDir))
+	if err := os.Remove(authcli.KELPath(h.p.DataDir)); err != nil {
+		t.Fatal(err)
+	}
 	if r := h.runW(newHuman(), cmdOwner, []string{"init", "--warded", "--kel", kel0}); !errors.Is(r.err, ownerkey.ErrKeyNotCurrent) {
 		t.Fatalf("stale key events: %v", r.err)
+	}
+	if err := os.WriteFile(authcli.KELPath(h.p.DataDir), latest, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	r := h.mustW(newHuman(), cmdOwner, []string{"init", "--warded"})
 	if !strings.Contains(r.out, "Reusing your owner identity "+x) || h.snapshot().Owner() != x {

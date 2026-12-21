@@ -75,11 +75,11 @@ func Enable(ctx context.Context, st *store.Store) error {
 	if st == nil || st.DB == nil {
 		return errors.New("authstore: nil store")
 	}
-	tx, err := st.DB.BeginTx(ctx, nil) // _txlock=immediate
+	tx, err := beginDurable(ctx, st.DB)
 	if err != nil {
 		return fmt.Errorf("authstore: enable: %w", err)
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer tx.close(ctx)
 	var v int
 	if err := tx.QueryRowContext(ctx, `SELECT schema_version FROM warded_meta LIMIT 1`).Scan(&v); err != nil {
 		return fmt.Errorf("authstore: enable: read schema version: %w", err)
@@ -146,6 +146,40 @@ func ResetInfo(ctx context.Context, db *sql.DB) (agents []string, localOwner boo
 		return nil, false, fmt.Errorf("authstore: read owner mode: %w", err)
 	}
 	return agents, LocalOwner(string(mode)), nil
+}
+
+// OwnerEvents returns the pinned owner, its mode and the envelopes of its
+// key events, WITHOUT verifying the MACs: only `warded reset` uses it, to
+// find out whether the database it deletes holds the only copy of an event.
+// It returns nothing when the install never turned per-agent permissions on.
+func OwnerEvents(ctx context.Context, db *sql.DB) (owner, mode string, events [][]byte, err error) {
+	if ok, err := Enabled(ctx, db); err != nil || !ok {
+		return "", "", nil, err
+	}
+	for key, dst := range map[string]*string{SettingOwner: &owner, SettingOwnerMode: &mode} {
+		var v []byte
+		err := db.QueryRowContext(ctx, `SELECT value FROM `+tableSettings+` WHERE key = ?`, key).Scan(&v)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", "", nil, fmt.Errorf("authstore: read the owner: %w", err)
+		}
+		*dst = string(v)
+	}
+	rows, err := db.QueryContext(ctx, `SELECT bytes FROM `+tableKeyEvents+` WHERE identity = ? ORDER BY id`, owner)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("authstore: read the owner's key events: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var b []byte
+		if err := rows.Scan(&b); err != nil {
+			return "", "", nil, fmt.Errorf("authstore: read the owner's key events: %w", err)
+		}
+		events = append(events, b)
+	}
+	if err := rows.Err(); err != nil {
+		return "", "", nil, fmt.Errorf("authstore: read the owner's key events: %w", err)
+	}
+	return owner, mode, events, nil
 }
 
 // RotationPending reports, WITHOUT verifying the MACs, whether a rotation

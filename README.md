@@ -369,7 +369,10 @@ Set `WARDED_HOME` to use another directory. Contents:
   to the people who hold the revoked permissions or agreements
 - `data/owner-kel.json`: with a `did:warded` owner held here, its key
   events, rewritten after every rotation, to give to the people who hold
-  its permissions
+  its permissions (keep a copy elsewhere: the identity cannot be recovered
+  without them)
+- `data/owner.lock`: with per-agent permissions, lets one command at a time
+  use the owner identity
 
 The master key is stored in the OS credential store (macOS Keychain, Linux
 Secret Service, Windows Credential Manager) under service `dev.warded`. warded
@@ -389,7 +392,9 @@ rm "$(which warded)"
 
 `warded reset` also deletes the agents' keys. It keeps the owner key (and
 `owner-kel.json`), so that a later setup can reuse it and the permissions it
-revoked stay revoked; `warded reset --forget-owner` deletes them too.
+revoked stay revoked; `warded reset --forget-owner` deletes them too. It
+refuses while a rotation of the owner is not finished, or while the database
+holds the only copy of key events of the owner.
 
 You can also remove the device from your phone under Linked devices.
 

@@ -187,7 +187,7 @@ func TestRefuseCap(t *testing.T) {
 func TestLimiter(t *testing.T) {
 	l := newLimiter()
 	for i := range deniedPerWindow + 3 {
-		ok, mark := l.allow("a", t0)
+		ok, mark := l.allow("a", "x", t0)
 		switch {
 		case i < deniedPerWindow && (!ok || mark != ""):
 			t.Fatalf("%d: %v %q", i, ok, mark)
@@ -197,21 +197,21 @@ func TestLimiter(t *testing.T) {
 			t.Fatalf("%d: allowed", i)
 		}
 	}
-	if ok, mark := l.allow("b", t0); !ok || mark != "" {
+	if ok, mark := l.allow("b", "x", t0); !ok || mark != "" {
 		t.Fatal("another key")
 	}
 	// A clock stepped back starts a new window too.
-	if ok, mark := l.allow("a", t0.Add(-time.Hour)); !ok || mark != "suppressed=2" {
+	if ok, mark := l.allow("a", "x", t0.Add(-time.Hour)); !ok || mark != "suppressed=2" {
 		t.Fatalf("clock back: %v %q", ok, mark)
 	}
-	if ok, mark := l.allow("a", t0); !ok || mark != "" {
+	if ok, mark := l.allow("a", "x", t0); !ok || mark != "" {
 		t.Fatalf("after: %v %q", ok, mark)
 	}
 	// Memory stays bounded by the live buckets.
 	for i := range maxBuckets + 10 {
-		l.allow(strings.Repeat("k", i%40)+string(rune('a'+i%26))+time.Duration(i).String(), t0)
+		l.allow(strings.Repeat("k", i%40)+string(rune('a'+i%26))+time.Duration(i).String(), "x", t0)
 	}
-	l.allow("late", t0.Add(2*deniedWindow))
+	l.allow("late", "x", t0.Add(2*deniedWindow))
 	if len(l.m) > maxBuckets+1 {
 		t.Fatalf("%d buckets", len(l.m))
 	}

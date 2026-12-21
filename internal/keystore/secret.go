@@ -24,6 +24,11 @@ type SecretStore interface {
 	// wrapping ErrTooLarge, storing nothing, when b is empty or longer
 	// than MaxSecretSize.
 	Store(b []byte) error
+	// Create saves b as a new item. It returns ErrExists, changing nothing,
+	// when there is one already: on macOS an existing item keeps the access
+	// control list of whoever created it, so a new key never goes into an
+	// item that another program may have put there. Same limits as Store.
+	Create(b []byte) error
 	// Delete removes the secret. Deleting a missing secret is not an error.
 	Delete() error
 	// Backend names the implementation, for `warded status`.
@@ -38,6 +43,9 @@ const MaxSecretSize = 1900
 
 // ErrTooLarge means a secret is empty or longer than MaxSecretSize.
 var ErrTooLarge = errors.New("keystore: secret is empty or larger than the credential store allows")
+
+// ErrExists means Create found an item already stored under the same name.
+var ErrExists = errors.New("keystore: the credential store already holds an item with this name")
 
 // Accounts of the per-agent permission secrets (see OwnerAccountFor and
 // AgentAccountFor).
@@ -177,6 +185,19 @@ func (m *memorySecret) Store(b []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	clear(m.b)
+	m.b = append([]byte(nil), b...)
+	return nil
+}
+
+func (m *memorySecret) Create(b []byte) error {
+	if err := checkSecret(b); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.b != nil {
+		return ErrExists
+	}
 	m.b = append([]byte(nil), b...)
 	return nil
 }

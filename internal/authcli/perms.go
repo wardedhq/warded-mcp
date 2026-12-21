@@ -238,14 +238,14 @@ func latestEnd(perms []perm) (time.Time, bool) {
 	return unixTime(end), end != 0
 }
 
-// renewalDue returns the earliest time a held permission stops being fresh
-// before it ends (the newest status of the owner listing it active, plus
-// its max_age), and the agent it belongs to.
+// renewalDue returns the earliest time a held permission that counts stops
+// being fresh before it ends (the newest status of the owner listing it
+// active, plus its max_age), and the agent it belongs to.
 func renewalDue(snap *authstore.Snapshot, now time.Time) (time.Time, string, bool) {
-	owner := snap.Owner()
+	owner, judge := snap.Owner(), newKeyJudge(snap)
 	newest := map[string]int64{}
 	for _, s := range snap.Statuses {
-		if s.Issuer != owner || s.IssuedAt > now.Unix() {
+		if s.Issuer != owner || s.IssuedAt > now.Unix() || judge.code(authstore.LogStatus, s.Bytes) != "" {
 			continue
 		}
 		if active, _, ok := authstore.StatusLists(s.Bytes); ok {
@@ -262,7 +262,7 @@ func renewalDue(snap *authstore.Snapshot, now time.Time) (time.Time, string, boo
 		if a.Status != authstore.AgentEnabled {
 			continue
 		}
-		for _, p := range agentPerms(snap, a, now) {
+		for _, p := range judge.counting(agentPerms(snap, a, now)) {
 			at, ok := newest[p.Row.ID]
 			if !ok || p.MaxAge == 0 {
 				continue
@@ -277,10 +277,11 @@ func renewalDue(snap *authstore.Snapshot, now time.Time) (time.Time, string, boo
 
 // missingAliases returns, for the permissions of a signed here, the
 // resources of the chats they name that they do not list yet (an alias
-// that appeared after the grant; `agent grant --refresh` adds them).
+// that appeared after the grant; `agent grant --refresh` adds them). Those
+// that do not count any more are reported apart (deadLines).
 func (e *Env) missingAliases(snap *authstore.Snapshot, a authstore.Agent, now time.Time) []string {
 	var out []string
-	for _, p := range agentPerms(snap, a, now) {
+	for _, p := range newKeyJudge(snap).counting(agentPerms(snap, a, now)) {
 		if p.Row.Kind != authstore.KindResource || p.Row.Origin != authstore.OriginSigned {
 			continue
 		}

@@ -336,6 +336,18 @@ func cmdReset(ctx context.Context, c *cli, args []string) error {
 	}
 	defer func() { _ = inUse.Release() }()
 
+	// No owner ceremony may be under way: it would leave a key that no
+	// database knows. (Taking the lock leaves a file, so not in an install
+	// that never used per-agent permissions.)
+	used := authcli.PermissionsUsed(p.DataDir)
+	if used || forgetOwner {
+		release, err := authcli.LockOwner(p.DataDir)
+		if err != nil {
+			return fmt.Errorf("%w; nothing was deleted", err)
+		}
+		defer release()
+	}
+
 	// Only this install's own key: an install in another directory
 	// (WARDED_HOME) has its own credential item and is left alone. The
 	// default install's item, however, is also the shared legacy key of
@@ -348,10 +360,9 @@ func cmdReset(ctx context.Context, c *cli, args []string) error {
 		fmt.Fprintf(c.out, "  %s\n", f)
 	}
 	fmt.Fprintf(c.out, "  the master key of this data directory in %s\n", ks.Backend())
-	agents, agentsUsed, keptOwner, pending := c.resetAuthority(ctx, p, forgetOwner)
-	if pending {
-		return errors.New("a rotation of your owner identity is prepared and not finished: finish it with `warded " +
-			"owner rotate`, or abandon it with `warded owner rotate --abandon`, first; nothing was deleted")
+	agents, keptOwner, err := c.resetAuthority(ctx, p, used, forgetOwner)
+	if err != nil {
+		return err
 	}
 	fmt.Fprintln(c.out, "It does not unlink the device on your phone: remove it in WhatsApp > Linked devices,")
 	fmt.Fprintln(c.out, "or run 'warded logout' first.")
@@ -392,7 +403,7 @@ func cmdReset(ctx context.Context, c *cli, args []string) error {
 	if err := ks.Delete(); err != nil {
 		errs = append(errs, fmt.Errorf("delete master key: %w", err))
 	}
-	if agentsUsed || forgetOwner {
+	if used || forgetOwner {
 		errs = append(errs, authcli.DeleteAgentItems(c.secretFor, p.DataDir, p.IsPlatformDefault(), agents, forgetOwner)...)
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -406,31 +417,71 @@ func cmdReset(ctx context.Context, c *cli, args []string) error {
 	return nil
 }
 
+// errResetPending: the next owner key waits in the keychain for a payload
+// that only the database has.
+var errResetPending = errors.New("a rotation of your owner identity is prepared and not finished: finish it with " +
+	"`warded owner rotate`, or abandon it with `warded owner rotate --abandon`, first; nothing was deleted")
+
+// errResetLastCopy: the database has key events of the owner kept in the
+// keychain that owner-kel.json lacks. Without them the key is no use: nobody
+// could check what it signs, nor rotate or recover the identity.
+var errResetLastCopy = errors.New("the database that this command deletes holds the only copy of key events of your " +
+	"owner identity (" + authcli.KELFile + " lacks them): without them, neither the key kept in your keychain nor " +
+	"your recovery codes can be used. Run `warded owner kel export --out FILE` first, which also updates that file " +
+	"(or `warded reset --forget-owner`, which deletes the identity too); nothing was deleted")
+
 // resetAuthority lists, and prints, what reset deletes of the per-agent
 // permissions: the agent keys and their folder, and the owner identity
 // with --forget-owner. The owner identity is kept otherwise, so that its
-// revoked permissions stay revoked; reset never loads it. An install that
-// never used per-agent permissions has no agents folder: reset then reads
-// nothing more and prints nothing more than before.
-func (c *cli) resetAuthority(ctx context.Context, p paths.Paths, forgetOwner bool) (agents []string, used, keptOwner,
-	pending bool) {
-	dir := agentkey.Dir(p.DataDir)
-	used = fileExists(dir)
+// revoked permissions stay revoked; reset never loads it. It returns an
+// error when the database must not be deleted yet. An install that never
+// used per-agent permissions (used is false): reset reads nothing more and
+// prints nothing more than before.
+func (c *cli) resetAuthority(ctx context.Context, p paths.Paths, used, forgetOwner bool) (agents []string, keptOwner bool,
+	err error) {
 	if used {
 		agents = agentkey.LeavesNames(p.DataDir)
 		// Best effort: an unreadable database lists no more agents (their
 		// keys are then left in the credential store).
-		if ks, master, err := c.loadInstalledKey(ctx, p); err == nil {
-			e := &env{paths: p, ks: ks, master: master}
-			if err := e.openStore(ctx); err == nil {
-				names, local, err := authstore.ResetInfo(ctx, e.st.DB)
-				if err == nil {
-					agents = append(agents, names...)
-					keptOwner = local && !forgetOwner
-				}
-				pending, _ = authstore.RotationPending(ctx, e.st.DB)
+		read := func() error {
+			ks, master, err := c.loadInstalledKey(ctx, p)
+			if err != nil {
+				return err
 			}
-			e.close()
+			e := &env{paths: p, ks: ks, master: master}
+			defer e.close()
+			if err := e.openStore(ctx); err != nil {
+				return err
+			}
+			names, local, err := authstore.ResetInfo(ctx, e.st.DB)
+			if err != nil {
+				return err
+			}
+			agents = append(agents, names...)
+			keptOwner = local && !forgetOwner
+			pending, err := authstore.RotationPending(ctx, e.st.DB)
+			if err != nil {
+				return err
+			}
+			if pending {
+				return errResetPending
+			}
+			owner, mode, events, err := authstore.OwnerEvents(ctx, e.st.DB)
+			if err != nil {
+				return err
+			}
+			if mode == authstore.OwnerModeWarded && !forgetOwner && authcli.KELFileLacks(p.DataDir, owner, events) {
+				return errResetLastCopy
+			}
+			return nil
+		}
+		switch err := read(); {
+		case errors.Is(err, errResetPending) || errors.Is(err, errResetLastCopy):
+			return nil, false, err
+		case err != nil && fileExists(p.DB()) && !forgetOwner:
+			fmt.Fprintf(c.out, "  WARNING: the database cannot be read (%v). If you created your owner identity with "+
+				"--warded,\n  the last key events that %s lacks, if any, are lost with it: keep your recovery codes\n",
+				err, authcli.KELPath(p.DataDir))
 		}
 		slices.Sort(agents)
 		agents = slices.Compact(agents)
@@ -438,7 +489,9 @@ func (c *cli) resetAuthority(ctx context.Context, p paths.Paths, forgetOwner boo
 			a := keystore.AgentAccountFor(p.DataDir, p.IsPlatformDefault(), n)
 			fmt.Fprintf(c.out, "  the key of agent %s in %s\n", n, c.secretFor(a).Backend())
 		}
-		fmt.Fprintf(c.out, "  %s (the agents' permission lists)\n", dir)
+		if dir := agentkey.Dir(p.DataDir); fileExists(dir) {
+			fmt.Fprintf(c.out, "  %s (the agents' permission lists)\n", dir)
+		}
 	}
 	if forgetOwner {
 		owner := c.secretFor(keystore.OwnerAccountFor(p.DataDir, p.IsPlatformDefault()))
@@ -450,7 +503,7 @@ func (c *cli) resetAuthority(ctx context.Context, p paths.Paths, forgetOwner boo
 				"back (`warded owner recover`)")
 		}
 	}
-	return agents, used, keptOwner, pending
+	return agents, keptOwner, nil
 }
 
 // errInUse is returned when a running server still has the database open.

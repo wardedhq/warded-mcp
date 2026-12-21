@@ -132,16 +132,20 @@ These are covered by tests, and can be shown on a live install:
   `warded status add FILE` (see [DID-only mode](authority.md#did-only-mode)).
 - **A rotatable owner held here.** `warded owner init --warded` shows three
   recovery codes, one system dialog each, and has each typed back; nothing
-  of them reaches the terminal (`cmd/warded` `TestWardedOwnerHardRotation`,
-  which scans the output, the database and every file for them). Then
+  of them reaches the terminal, the database or a file (`cmd/warded`
+  `TestWardedOwnerHardRotation`; `TestNoSecretLeavesTheDialogs` looks for
+  every code and owner key in the output, every decrypted row of the
+  database, the audit log and every file). Then
   `warded agent grant assistant --read Bob --for 2h`, and
   `warded owner rotate` with two of the codes: new codes, a new key, and
   the grant keeps working, sealed by the rotation, with the agent's files
   unchanged. `warded owner rotate --compromised` without a copy of the
   signing log lists the grants that stop counting (the verifiers say
-  INDETERMINATE `E_KEY_COMPROMISED`); with `--log FILE` they are confirmed
-  and sealed (`TestWardedRotateVariants`, `TestWardedCrosscheckFiles`,
-  checked by both reference verifiers in `scripts/demo-crosscheck.sh`).
+  INDETERMINATE `E_KEY_COMPROMISED`) and the commands that sign them again;
+  with `--log FILE` they are confirmed and sealed
+  (`TestWardedRotateVariants`, `TestPermissionsOfACompromisedKey`,
+  `TestWardedCrosscheckFiles`, checked by both reference verifiers in
+  `scripts/demo-crosscheck.sh`).
 - **Recovery and migration.** Delete the keychain item `owner-key`, then
   `warded owner recover`: two codes take control again
   (`TestWardedRecover`). On a fresh install, `warded owner migrate` moves a

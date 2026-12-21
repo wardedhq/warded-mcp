@@ -24,6 +24,12 @@ var errLogBehind = errors.New("refusing to sign: this database's owner signing l
 	"in your keychain (it was probably restored from a backup). Signing now could make a permission you revoked " +
 	"count again. Restore the latest database, or see docs/authority.md#recovery")
 
+// errLogBehindWarded is errLogBehind for a did:warded owner held here, which
+// can also go on without that database: its key events are in
+// owner-kel.json, and what it revoked is in its keychain item.
+var errLogBehindWarded = fmt.Errorf("%w. Without the latest database, `warded reset` then `warded owner init "+
+	"--warded` starts again with the same identity", errLogBehind)
+
 // signer is an owner identity checked against the database, ready to sign.
 type signer struct {
 	as    *authstore.Store
@@ -48,6 +54,9 @@ func (e *Env) openSigner(ctx context.Context) (*signer, error) {
 	}
 	if snap, err = e.resolveCeremony(ctx, as, snap); err != nil { // W1
 		return nil, err
+	}
+	if note := interruptedMigration(snap); note != "" {
+		e.printf("Note: %s.\n", note)
 	}
 	if snap.OwnerMode() == authstore.OwnerModeWarded {
 		o, _, err := e.wardedOwner(snap) // W2–W6
@@ -85,6 +94,8 @@ func (e *Env) openSigner(ctx context.Context) (*signer, error) {
 func (e *Env) commit(ctx context.Context, s *signer, detail string, objs []ownerkey.Signed, rows func(*authstore.Tx) error) error {
 	headErr, err := s.owner.Commit(ctx, s.as, detail, e.now().Unix(), objs, rows)
 	switch {
+	case errors.Is(err, ownerkey.ErrLogBehind) && s.owner.Warded():
+		return errLogBehindWarded
 	case errors.Is(err, ownerkey.ErrLogBehind):
 		return errLogBehind
 	case err != nil:
@@ -173,6 +184,11 @@ func (e *Env) OwnerInit(ctx context.Context, args []string) error {
 		return err
 	}
 	did, replace := o.did, o.replace
+	release, err := e.lockOwner()
+	if err != nil {
+		return err
+	}
+	defer release()
 	as, err := e.authStore()
 	if err != nil {
 		return err
@@ -413,6 +429,11 @@ func (e *Env) OwnerRenew(ctx context.Context, args []string) error {
 	if len(args) != 0 {
 		return usagef("owner renew takes no arguments")
 	}
+	release, err := e.lockOwner()
+	if err != nil {
+		return err
+	}
+	defer release()
 	s, err := e.openSigner(ctx)
 	if err != nil {
 		return err
@@ -551,13 +572,7 @@ func (e *Env) OwnerKELImport(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fork := imp.forkLines()
-	if len(fork) > 0 {
-		e.println("WARNING: the key events of your owner fork: two rotations or more were signed from the same state.")
-		for _, l := range fork {
-			e.println(l)
-		}
-	}
+	e.printFork(imp)
 	if len(imp.add) == 0 {
 		if imp.inFile == 1 {
 			e.println("The key event of the file is already held; nothing was imported.")
@@ -567,9 +582,38 @@ func (e *Env) OwnerKELImport(ctx context.Context, args []string) error {
 		e.printKELState(imp)
 		return nil
 	}
+	if err := e.approveKEL(ctx, imp, ""); err != nil {
+		return err
+	}
+	detail := "owner key events imported"
+	if imp.report.Fork != nil {
+		detail = "owner key events imported (a fork, as evidence)"
+	}
+	if err := as.Update(ctx, detail, imp.put); err != nil {
+		return explainTamper(err)
+	}
+	e.printImported(imp)
+	return nil
+}
+
+// printFork shows every branch of the fork of imp, if it has one.
+func (e *Env) printFork(imp *kelImport) {
+	if fork := imp.forkLines(); len(fork) > 0 {
+		e.println("WARNING: the key events of your owner fork: two rotations or more were signed from the same state.")
+		for _, l := range fork {
+			e.println(l)
+		}
+	}
+}
+
+// approveKEL asks, in a system dialog, for approval of the import imp of
+// key events of the owner. from says where they come from ("": a file that
+// the human named).
+func (e *Env) approveKEL(ctx context.Context, imp *kelImport, from string) error {
+	fork := imp.forkLines()
 	title := "warded: import key events?"
-	body := fmt.Sprintf("Import %s of %s? They decide which keys count for your owner.",
-		plural(len(imp.add), "key event", "key events"), owner)
+	body := fmt.Sprintf("%sImport %s of %s? They decide which keys count for your owner.", from,
+		plural(len(imp.add), "key event", "key events"), imp.owner)
 	if len(fork) > 0 {
 		title = "warded: import key events that fork?"
 		shown := fork
@@ -586,38 +630,34 @@ func (e *Env) OwnerKELImport(ctx context.Context, args []string) error {
 	} else {
 		body += "\n\nAfter the import: " + imp.state() + "."
 	}
-	if err := e.Approve(ctx, title, body); err != nil {
-		return err
+	return e.Approve(ctx, title, body)
+}
+
+// put stores the new events of imp in the transaction tx.
+func (k *kelImport) put(tx *authstore.Tx) error {
+	// The check of imp holds only for the events it was made with.
+	now := heldEvents(tx.Before, k.owner)
+	if tx.Before.Owner() != k.owner || !slices.EqualFunc(now, k.held, func(a, b authstore.KeyEvent) bool {
+		return a.ID == b.ID && bytes.Equal(a.Bytes, b.Bytes)
+	}) {
+		return errKELChanged
 	}
-	detail := "owner key events imported"
-	if len(fork) > 0 {
-		detail = "owner key events imported (a fork, as evidence)"
-	}
-	err = as.Update(ctx, detail, func(tx *authstore.Tx) error {
-		// The check above holds only for the events it was made with.
-		now := heldEvents(tx.Before, owner)
-		if tx.Before.Owner() != owner || !slices.EqualFunc(now, imp.held, func(a, b authstore.KeyEvent) bool {
-			return a.ID == b.ID && bytes.Equal(a.Bytes, b.Bytes)
-		}) {
-			return errKELChanged
+	for _, r := range k.add {
+		if err := tx.PutKeyEvent(r); err != nil {
+			return err
 		}
-		for _, r := range imp.add {
-			if err := tx.PutKeyEvent(r); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return explainTamper(err)
 	}
+	return nil
+}
+
+// printImported says what the import imp stored, and the state it leaves.
+func (e *Env) printImported(imp *kelImport) {
 	verdict := imp.res.Verdict
 	if code := resultCode(imp.res); code != "" {
 		verdict += ", " + code
 	}
-	e.printf("Imported %s of %s (verdict %s).\n", plural(len(imp.add), "key event", "key events"), owner, verdict)
+	e.printf("Imported %s of %s (verdict %s).\n", plural(len(imp.add), "key event", "key events"), imp.owner, verdict)
 	e.printKELState(imp)
-	return nil
 }
 
 // printKELState prints the owner's key state after an import.

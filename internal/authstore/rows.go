@@ -33,6 +33,11 @@ const (
 	// to its commit: nothing is signed before it is stored, and only it
 	// is ever signed from that state.
 	SettingPendingRotation = "pending_rotation"
+	// SettingPendingMigration lists the permissions that an `owner migrate
+	// --revoke-old` recorded as revoked and was to sign again under the new
+	// owner, from that record to the commit of the move: a move
+	// interrupted between the two is finished from it.
+	SettingPendingMigration = "pending_migration"
 )
 
 // Owner modes.

@@ -99,7 +99,21 @@ var (
 type KELError struct {
 	Code   string // the protocol code, "" when the log is VALID but forked or terminal
 	Report keylog.IdentityReport
+	Source KELSource
 }
+
+// KELSource says which key events a KELError is about.
+type KELSource int
+
+const (
+	// KELHeld: the key events this gateway holds and signs under.
+	KELHeld KELSource = iota
+	// KELMerged: those it holds together with those of a file. Nothing of
+	// the file was stored, so the gateway still signs on its own branch.
+	KELMerged
+	// KELGiven: those of a file, on an install that has no owner.
+	KELGiven
+)
 
 func (e *KELError) Error() string {
 	switch {
@@ -108,9 +122,19 @@ func (e *KELError) Error() string {
 		if e.Report.Fork != nil {
 			f = *e.Report.Fork
 		}
-		return fmt.Sprintf("your identity has two rotations at sequence %d; someone holds enough recovery codes of an "+
-			"earlier state; nothing can be signed with it any more: move to a new identity (`warded owner migrate "+
-			"--from-warded`)", f)
+		two := fmt.Sprintf("your identity has two rotations at sequence %d; someone holds enough recovery codes of an "+
+			"earlier state", f)
+		switch e.Source {
+		case KELMerged:
+			return two + ". Nothing was signed and nothing was changed: this computer keeps the key events it held and " +
+				"still signs with them, but no verifier that has both rotations accepts what it signs. Move to a new " +
+				"identity (`warded owner migrate --from-warded`)"
+		case KELGiven:
+			return two + ". Nothing was signed: this identity cannot be recovered any more. Create a new one (`warded " +
+				"owner init --warded`)"
+		}
+		return two + "; nothing can be signed with it any more: move to a new identity (`warded owner migrate " +
+			"--from-warded`)"
 	case e.Report.Terminal != nil && *e.Report.Terminal:
 		return "your identity was abandoned (terminal rotation); nothing can be signed with it any more"
 	case e.Code != "":
@@ -806,27 +830,32 @@ func OpenItem(ss keystore.SecretStore) (Item, error) {
 // to ss.
 func Load(ss keystore.SecretStore, it Item) *Owner { return newOwner(ss, it) }
 
-// WriteItem stores the item in ss (the candidate item of a ceremony).
+// WriteItem stores in ss an item that holds a new key: it deletes the item
+// that is there, if any, and creates another. Updating it in place would
+// keep its access control list, which another program chose if it stored
+// an item under this name first (while a ceremony shows its dialogs, say),
+// and that program could then read the new key.
 func WriteItem(ss keystore.SecretStore, it Item) error {
 	b, err := it.Encode()
 	if err != nil {
 		return err
 	}
 	defer clear(b)
-	if err := ss.Store(b); err != nil {
+	if err := ss.Delete(); err != nil && !errors.Is(err, keystore.ErrNotFound) {
+		return fmt.Errorf("ownerkey: replace: %w", err)
+	}
+	if err := ss.Create(b); err != nil {
 		return fmt.Errorf("ownerkey: save: %w", err)
 	}
 	return nil
 }
 
-// Promote copies the candidate item in next to main, which overwrites, and
-// so destroys, the previous key, then deletes the candidate. Running it
-// again after a crash is harmless.
-func Promote(main, next keystore.SecretStore) (*Owner, error) {
-	it, err := OpenItem(next)
-	if err != nil {
-		return nil, err
-	}
+// Promote makes it, the item of a ceremony whose event is committed, the
+// owner item in main, which destroys the previous key, then deletes the
+// candidate in next. The caller passes the item it checked: what next
+// holds by now is not trusted. Running it again after a crash is harmless:
+// the candidate goes last, so until then it still holds the key.
+func Promote(main, next keystore.SecretStore, it Item) (*Owner, error) {
 	if it.version() != itemVersionV2 {
 		return nil, ErrCorrupt
 	}

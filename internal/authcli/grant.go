@@ -17,6 +17,7 @@ import (
 	"github.com/wardedhq/warded-mcp/internal/profile"
 	"github.com/wardedhq/warded/protocol/agreement"
 	"github.com/wardedhq/warded/protocol/authority"
+	"github.com/wardedhq/warded/protocol/keylog"
 	"github.com/wardedhq/warded/protocol/verifier"
 )
 
@@ -195,6 +196,11 @@ func (e *Env) AgentGrant(ctx context.Context, args []string) error {
 			sendJIDs = append(sendJIDs, jid)
 		}
 	}
+	release, err := e.lockOwner()
+	if err != nil {
+		return err
+	}
+	defer release()
 	s, err := e.openSigner(ctx)
 	if err != nil {
 		return err
@@ -336,15 +342,8 @@ func (e *Env) AgentGrant(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	// Diagnostics only (MD2): each new delegation must check VALID and
-	// fresh with that status, or nothing is released.
-	for _, o := range objs {
-		res, err := verifier.CheckLink(o.Bytes, [][]byte{status.Bytes}, heldEnvelopes(s.snap, s.owner.Issuer()),
-			ownerkey.Timestamp(now))
-		if err != nil || res.Verdict != verifier.Valid || res.DelegationRevocation == nil || *res.DelegationRevocation != "fresh" {
-			return fmt.Errorf("internal error: the new permission does not check (%s %s); nothing was released",
-				res.Verdict, deref(res.Error))
-		}
+	if err := checkNewPermissions(s, objs, status, now); err != nil {
+		return err
 	}
 	if err := e.commit(ctx, s, "agent grant: "+a.Name, append(objs, status), nil); err != nil {
 		return err
@@ -500,8 +499,11 @@ func (e *Env) afterGrant(ctx context.Context, readJIDs, sendJIDs []string) error
 	return nil
 }
 
-// refresh re-issues the agent's permissions with the aliases that have
-// appeared since, keeping their end.
+// refresh signs again, with the same end, the permissions of the agent that
+// need it: those whose chats have aliases that appeared since, and those
+// whose key was declared compromised, which do not count any more. The
+// latter may have been signed elsewhere, before `owner recover` took
+// control of the identity here.
 func (e *Env) refresh(ctx context.Context, s *signer, a authstore.Agent) error {
 	now := e.now()
 	g0, err := e.gateway()
@@ -512,41 +514,90 @@ func (e *Env) refresh(ctx context.Context, s *signer, a authstore.Agent) error {
 		old   perm
 		res   []string
 		added []string
+		dead  bool // its key was declared compromised
+	}
+	judge := newKeyJudge(s.snap)
+	logged := map[string]bool{}
+	for _, l := range s.snap.Log {
+		logged[l.ObjectID] = true
 	}
 	var changes []change
+	var consents []authstore.Delegation // dead ones: another command signs them
+	dead, unlogged := 0, 0
 	for _, p := range agentPerms(s.snap, a, now) {
-		// Permissions signed elsewhere are refreshed by their signer; one
-		// that ends within a minute is not worth re-signing.
-		if p.Row.Kind != authstore.KindResource || p.Row.Origin != authstore.OriginSigned ||
-			p.end().Sub(now) < profile.MinMaxAge {
+		c := change{old: p, dead: judge.code(authstore.LogDelegation, p.Row.Bytes) == keylog.EKeyCompromised}
+		if p.Row.Kind != authstore.KindResource {
+			if c.dead {
+				consents = append(consents, p.Row)
+			}
 			continue
 		}
-		res := e.resourcesOf(jidsOf(p.Resources))
-		var added []string
-		for _, r := range res {
+		// A permission signed elsewhere whose key counts is refreshed by its
+		// signer; one that ends within a minute is not worth re-signing.
+		if p.Row.Origin != authstore.OriginSigned && !c.dead || p.end().Sub(now) < profile.MinMaxAge {
+			continue
+		}
+		c.res = e.resourcesOf(jidsOf(p.Resources))
+		for _, r := range c.res {
 			if !slices.Contains(p.Resources, r) {
-				added = append(added, r)
+				c.added = append(c.added, r)
 			}
 		}
-		if len(added) > 0 {
-			changes = append(changes, change{old: p, res: res, added: added})
+		if len(c.added) == 0 && !c.dead {
+			continue
+		}
+		if c.dead {
+			dead++
+		}
+		if !logged[p.Row.ID] {
+			unlogged++ // the keychain item will track the old id too
+		}
+		changes = append(changes, c)
+	}
+	noteConsents := func() {
+		if len(consents) > 0 {
+			e.printf("What lets %s accept agreements for you does not count any more either. Sign it again with:\n", a.Name)
+			for _, c := range againCommands(s.snap, consents) {
+				e.printf("  %s\n", c)
+			}
 		}
 	}
 	if len(changes) == 0 {
 		e.printf("The permissions of %s already list every known identifier of their chats.\n", a.Name)
+		noteConsents()
 		return nil
 	}
-	if err := s.owner.CheckCapacity(s.snap, now.Unix(), len(changes)); err != nil {
+	if err := s.owner.CheckCapacity(s.snap, now.Unix(), len(changes)+unlogged); err != nil {
 		return capacityErr(err)
 	}
-	var lines []string
+	var again, more []string
 	for _, c := range changes {
-		lines = append(lines, fmt.Sprintf("%s %s: + %s", verb(c.old.Row.Action),
-			strings.Join(e.chatLabels(c.old.Resources), ", "), strings.Join(c.added, ", ")))
+		line := verb(c.old.Row.Action) + " " + strings.Join(e.chatLabels(c.old.Resources), ", ")
+		if len(c.added) > 0 {
+			more = append(more, line+": + "+strings.Join(c.added, ", "))
+		}
+		if c.dead {
+			if c.old.Row.Agreement != "" {
+				line += ", under your agreement " + agreementLabel(s.snap, c.old.Row.Agreement)
+			}
+			again = append(again, line+", "+e.until(c.old.end()))
+		}
 	}
-	if err := e.Approve(ctx, fmt.Sprintf("Update the permissions of %s?", a.Name),
-		fmt.Sprintf("Add the new identifiers of these chats to the permissions of %s (same end):\n\n  %s",
-			a.Name, strings.Join(lines, "\n  "))); err != nil {
+	title, body := fmt.Sprintf("Update the permissions of %s?", a.Name), ""
+	if len(again) > 0 {
+		title = fmt.Sprintf("Sign the permissions of %s again?", a.Name)
+		body = fmt.Sprintf("These permissions of %s do not count any more: the key that signed them was declared "+
+			"compromised. Sign them again (same end) only if %s should still have them:\n\n  %s", a.Name, a.Name,
+			strings.Join(again, "\n  "))
+	}
+	if len(more) > 0 {
+		if body != "" {
+			body += "\n\n"
+		}
+		body += fmt.Sprintf("Add the new identifiers of these chats to the permissions of %s (same end):\n\n  %s",
+			a.Name, strings.Join(more, "\n  "))
+	}
+	if err := e.Approve(ctx, title, body); err != nil {
 		return err
 	}
 	var old []perm
@@ -587,14 +638,37 @@ func (e *Env) refresh(ctx context.Context, s *signer, a authstore.Agent) error {
 	if err != nil {
 		return err
 	}
+	if err := checkNewPermissions(s, objs, status, now); err != nil {
+		return err
+	}
 	if err := e.commit(ctx, s, "agent grant --refresh: "+a.Name, append(objs, status), nil); err != nil {
 		return err
 	}
 	if err := e.writeLeaves(ctx, s.as, a.Name); err != nil {
 		e.printf("Note: the permission list of agent %s could not be written (%v).\n", a.Name, err)
 	}
-	e.printf("Re-signed %d permission(s) of %s with the new identifiers.\n", len(objs), a.Name)
+	if dead > 0 {
+		e.printf("Re-signed %d permission(s) of %s with your current key: they count again.\n", len(objs), a.Name)
+	} else {
+		e.printf("Re-signed %d permission(s) of %s with the new identifiers.\n", len(objs), a.Name)
+	}
+	noteConsents()
 	e.notePending(pending)
+	return nil
+}
+
+// checkNewPermissions runs CheckLink on delegations just signed (MD2):
+// each must be VALID, and fresh with the status signed after them, or
+// nothing is released.
+func checkNewPermissions(s *signer, objs []ownerkey.Signed, status ownerkey.Signed, now time.Time) error {
+	for _, o := range objs {
+		res, err := verifier.CheckLink(o.Bytes, [][]byte{status.Bytes}, heldEnvelopes(s.snap, s.owner.Issuer()),
+			ownerkey.Timestamp(now))
+		if err != nil || res.Verdict != verifier.Valid || res.DelegationRevocation == nil || *res.DelegationRevocation != "fresh" {
+			return fmt.Errorf("internal error: the new permission does not check (%s %s); nothing was released",
+				res.Verdict, deref(res.Error))
+		}
+	}
 	return nil
 }
 

@@ -133,6 +133,28 @@ func (k *keyringSecret) Store(b []byte) error {
 	return nil
 }
 
+// Create saves b when no item exists. These credential stores have no
+// access control list per item, so nothing is inherited from an item that
+// another program stores between the two calls.
+func (k *keyringSecret) Create(b []byte) error {
+	if err := checkSecret(b); err != nil {
+		return err
+	}
+	if err := cliKeychainGuard(runtime.GOOS, os.Getenv); err != nil {
+		return err
+	}
+	_, err := withTimeout(k.store.timeout, func() (string, error) {
+		return keyring.Get(k.store.service, k.store.account)
+	})
+	if err == nil {
+		return ErrExists
+	}
+	if err := mapKeyringErr(err); !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return k.Store(b)
+}
+
 func (k *keyringSecret) Delete() error { return k.store.Delete() }
 
 func (k *keyringSecret) Backend() string { return k.store.Backend() }

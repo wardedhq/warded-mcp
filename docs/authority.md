@@ -192,8 +192,10 @@ It is off by default: nothing changes until you run one of these commands.
   recorded. Cancelling, or three wrong attempts, changes nothing.
 - Every rotation makes a new *state* with new codes; the dialogs name it
   ("state 2"). The codes of earlier states stop counting once warded says
-  the ceremony is done: destroy them, used or not. Someone who still holds
-  enough codes of an earlier state could fork your identity (below).
+  the ceremony is done: destroy them, used or not, when it says so. (If it
+  could not write `owner-kel.json`, below, it says to keep them for now.)
+  Someone who still holds enough codes of an earlier state could fork your
+  identity (below).
 - Without a system dialog (over SSH, with no desktop session; on Linux,
   without a display or without zenity, qarma or matedialog in `/usr/bin`)
   these commands refuse and change nothing. A build with the
@@ -211,7 +213,8 @@ ones, then records the rotation. The kinds:
   key signed that still matter (the signing log of this computer names
   them), so they keep working: the agents keep their permissions and their
   files are unchanged. Anything else signed by the old key, for example by
-  someone who copied it, stops counting.
+  someone who copied it, stops counting. A revoked permission is never
+  sealed.
 - `--soft`: a new key; the old one is retired but not declared
   compromised, so everything it signed keeps counting, and so would what
   a copy of it signs. Use it only when the old key cannot have been
@@ -221,22 +224,47 @@ ones, then records the rotation. The kinds:
 - `--compromised`: the key may have been copied. Nothing is sealed unless
   a copy of the signing log that you kept off this computer
   (`warded owner log export`) confirms it: `--log FILE` seals the
-  statements that copy holds, checked entry by entry. Each statement is
-  listed with "confirmed: it keeps counting" or "NOT confirmed: it stops
-  counting"; grants that stop counting must be signed again.
+  statements that copy holds, checked entry by entry. Before you confirm,
+  each statement of the declared keys is listed with what becomes of it:
+  "confirmed: it keeps counting (sealed)", "NOT confirmed by a copy of the
+  log: it stops counting", or why it is not sealed (a revoked permission,
+  or a status, which the new one replaces). At the end, warded lists the
+  permissions that stopped counting and the commands that sign them again
+  (`warded agent grant NAME --refresh`, `warded agent consent …`): check
+  each agent first, since its permission may be the work of whoever had
+  the key.
 
 A renewal status is signed by the new key in the same step. A rotation is
 prepared (the next key is written to the keychain item `owner-key-next`
 and the event to the database), then committed: interrupted anywhere, the
 next `warded owner` command finishes it, or discards it when nothing was
-recorded ("the recovery codes it showed are void"). A prepared rotation
+recorded ("The recovery codes it showed are void"). A prepared rotation
 blocks every other signature; `owner rotate` finishes it (with the same
 event), and `owner rotate --abandon` discards it.
+
+One command at a time uses the owner identity. While a ceremony waits in
+its dialogs, a grant, a consent, a renewal, another ceremony or
+`warded reset` stops at once and changes nothing (they share the lock file
+`<data dir>/owner.lock`). `agent revoke` is the exception: it disables the
+agent at once, and the next owner command signs the revocation. What a
+ceremony read before its dialogs is checked again after them: a permission
+revoked meanwhile is not sealed, and if the identity or its signing log
+changed, the ceremony stops before anything is prepared or signed, and the
+codes it showed are void.
 
 After each ceremony warded writes the key events to
 `<data dir>/owner-kel.json`. Send that file, and `warded agreement bundle`
 for each agreement, to the people who hold your permissions: until they
 have the new events they judge your keys by the events they hold.
+
+Keep a copy of that file off this computer too: without the latest key
+events, nobody can use, rotate or recover the identity, you included.
+warded never replaces the file with key events that lack some it holds.
+When it holds events that the database lacks, the database is an older one
+(restored from a backup), and warded signs nothing on it. If the file
+cannot be written after a ceremony, the command says so: keep every
+recovery code, those of the earlier states too, until
+`warded owner kel export --out FILE` has written it.
 
 ### Recovering
 
@@ -251,7 +279,18 @@ current state, when the key in the keychain is lost or no longer current:
 
 It is a hard rotation that declares the lost key compromised; with
 `--log FILE` it seals what that copy of the signing log confirms, as
-`rotate --compromised --log` does.
+`rotate --compromised --log` does. A permission that the copy, or the
+keychain item it replaces, shows as revoked stays revoked. The permissions
+held here that stop counting are listed at the end, with the commands that
+sign them again. On a new computer, the permissions that the old one
+granted are not renewed: they stop counting for whoever has the new key
+events, sealed or not.
+
+`recover` starts from every key event it can find: the database,
+`owner-kel.json` and `--kel FILE`. When none of them has the key in the
+keychain, they are older than it (files restored from a backup): it signs
+nothing, since a second rotation of a state you already left would fork
+your identity. Give your latest `owner-kel.json` with `--kel FILE`.
 
 ### Moving from a did:key owner
 
@@ -265,8 +304,20 @@ owner (make the agreements again), and consents lapse within 7 days. The
 old owner is not revoked unless you add `--revoke-old`, which signs a
 status revoking its grants (written to the `statuses` folder, for those
 who hold them). The old key is deleted from the keychain.
+
+`--revoke-old` records the revocations before it signs anything. If it is
+interrupted after that, the agents can do nothing, and `warded status` and
+every owner command say so: run `warded owner migrate --revoke-old` again,
+which finishes the move and signs the same grants under the new owner. If
+the old owner signs anything else first, its grants stay revoked, and you
+grant them again yourself.
+
 `owner migrate --from-warded` does the same from a `did:warded` owner
-held here that is forked or frozen.
+held here that is forked or frozen. Grants whose key was declared
+compromised do not count any more, and are not moved: the dialog and the
+output list them. Grants signed on a branch of a fork are moved, and the
+dialog lists each of them, since whoever caused the fork may have signed
+some: approve only if you granted them all.
 
 ### Limits
 
@@ -275,8 +326,12 @@ held here that is forked or frozen.
   (`warded status` warns from 256 KiB). Beyond them, move to a new
   identity with `owner migrate --from-warded`.
 - A **fork** (two rotations of one state, by someone else who held enough
-  codes) is shown in full; the identity can then sign nothing more: move
-  to a new identity.
+  codes) freezes the identity for everyone who has both rotations: no key
+  of it is current for them any more. When a file shows warded the other
+  rotation, the fork is explained in full, branch by branch, and nothing of
+  the file is stored. This computer still signs on its own branch, but
+  nobody who has both rotations accepts what it signs: move to a new
+  identity with `owner migrate --from-warded`.
 - `owner kel import` is for an owner pinned in DID-only mode only; for an
   owner held here, `owner recover --kel FILE` reads the file.
 
@@ -313,10 +368,11 @@ warded agent grant NAME --refresh
   other participant (below).
 - `--max-age` lowers the freshness limit (by default, the whole window: a
   grant needs no renewal).
-- `--refresh` re-signs the agent's current permissions with the same end,
-  adding identifiers that appeared since (see the alias rule in
-  [profile.md](profile.md#resources)). `warded status` says when one is
-  needed.
+- `--refresh` re-signs, with the same end, the agent's permissions that
+  need it: those whose chats have identifiers that appeared since (see the
+  alias rule in [profile.md](profile.md#resources)), and those that stopped
+  counting because their key was declared compromised
+  ([Rotating](#rotating)). `warded status` says when one is needed.
 
 The system dialog names the agent, the chats (names and identifiers) and
 the end, for example *"assistant may read Bob (…) and send messages to Bob
@@ -338,14 +394,22 @@ warded agent consent NAME --agreement A [--for DUR] [--max-age DUR]
 ```
 
 - `agreement add` stores an agreement someone proposed to you, after
-  checking it with the protocol verifier, and shows its state.
+  checking it with the protocol verifier, and shows its state. A bundle can
+  also carry key events of your own `did:warded` identity, which decide
+  which of its keys count. Those not held here are never stored in silence:
+  for a pinned owner they follow the rules of `owner kel import`
+  ([DID-only mode](#did-only-mode)), its dialog included; for an owner held
+  here, whose key events come from this computer, the bundle is refused and
+  the unknown events are shown.
 - `agent consent` lets an agent accept the agreement for you (a delegated
   consent, RFC-0004): you approve it in a system dialog, the agent signs
   the acceptance, and the agreement becomes ACCEPTED for anyone who holds
   it. That acceptance counts only while you keep the consent delegation
   fresh (renewal every 7 days, done by any owner command) and until you
   revoke the agent. For an agreement that must last, consent yourself with
-  your own tool instead.
+  your own tool instead. If the key that signed the delegation was declared
+  compromised, the acceptance stops counting; run the command again to
+  replace it.
 - `agreement bundle` rebuilds the agreement with what you hold now
   (consents and statuses), to give to the other participants.
 - `agent grant … --send CHAT --agreement A` binds a permission to send to
@@ -498,12 +562,16 @@ the modes, the owner and gateway identities, each agent and when its
 permissions end, the next renewal due, and warnings (an identifier that
 appeared for a granted contact, refused calls in the last hour). These
 lines may name `warded` commands: they are for you, not for the model.
-For a [rotatable owner](#a-rotatable-owner) it also warns about a
-rotation left prepared, a key in the keychain that is not the current
-one, key events that do not check, and key events nearing their limits
-(96 events, 256 KiB); `warded owner show` prints the current key, the
-recovery threshold, the number and size of the key events, and the last
-rotation.
+For a `did:warded` owner it also warns about permissions that do not count
+any more because their key was declared compromised (`agent list` and
+`agent show` mark them too), with the command that signs them again. For a
+[rotatable owner](#a-rotatable-owner) it warns about a rotation left
+prepared, a move with `--revoke-old` that was interrupted, a key in the
+keychain that is not the current one, a database older than the keychain
+or than `owner-kel.json`, an `owner-kel.json` that lacks key events, key
+events that do not check, and key events nearing their limits (96 events,
+256 KiB); `warded owner show` prints the current key, the recovery
+threshold, the number and size of the key events, and the last rotation.
 
 In preview mode, it also sums up the last 24 hours of the kinds in
 preview:
@@ -536,11 +604,15 @@ refused calls: they all ran.
   `warded reset --forget-owner` deletes the owner key too.
 - For a [rotatable owner](#a-rotatable-owner), `warded reset` also keeps
   `owner-kel.json`; `owner init --warded` reuses the identity only if the
-  key events end at the key in the keychain (`--kel FILE` names another
-  copy). It refuses while a rotation is prepared and not finished.
-  `--forget-owner` deletes `owner-key`, `owner-key-next` and
-  `owner-kel.json`: only the recovery codes and a copy of
-  `owner-kel.json` can bring the identity back (`warded owner recover`).
+  key events end at the key in the keychain (`--kel FILE` adds those of
+  another copy). It refuses, deleting nothing, while a rotation is prepared
+  and not finished, while another command uses the owner identity, and when
+  the database holds key events that `owner-kel.json` lacks: they would be
+  lost, and the identity with them. `warded owner kel export --out FILE`
+  writes them to both files. When the database cannot be read, reset warns
+  that it cannot tell. `--forget-owner` deletes `owner-key`,
+  `owner-key-next` and `owner-kel.json`: only the recovery codes and a copy
+  of `owner-kel.json` can bring the identity back (`warded owner recover`).
 - A build without rotatable owners reads the keychain item of one as
   corrupt and signs nothing with it.
 
@@ -560,11 +632,12 @@ to sign from it. `agent revoke` still disables the agent here at once.
 2. Otherwise, start over with the same owner identity:
    `warded reset` (it keeps the owner key), `warded setup`, then
    `warded agent add NAME` (or `warded owner init`), which offers to reuse
-   the owner identity. Its revoked permissions stay revoked: they are
-   kept in the keychain item. Add your agents again and grant new
-   permissions. Permissions signed before the reset are no longer listed
-   as active by your statuses, so copies held elsewhere go stale within
-   their freshness limit.
+   the owner identity; for a rotatable owner, run
+   `warded owner init --warded` first. Its revoked permissions stay
+   revoked: they are kept in the keychain item. Add your agents again and
+   grant new permissions. Permissions signed before the reset are no longer
+   listed as active by your statuses, so copies held elsewhere go stale
+   within their freshness limit.
 
 **"the key of this gateway's owner identity (…) is not in your keychain"**,
 or **"… has its key in the keychain of an earlier setup; replacing it is
@@ -604,7 +677,23 @@ keychain was restored from a backup, or the identity was rotated on
 another computer. Run `warded owner recover` (with `--kel FILE`, the
 latest `owner-kel.json`, if the rotation happened elsewhere).
 
+**"owner-kel.json holds N key events of your identity that this database
+lacks"**, or **"the key events known here are older than the key in your
+keychain"**: this computer's files were restored from a backup, or the
+identity was rotated on another computer. warded signs nothing from the
+older state: a second rotation of it would fork your identity.
+
+1. Best: put back the latest database.
+2. Otherwise run `warded owner recover`, with `--kel FILE` and your latest
+   copy of `owner-kel.json` when the one on this computer is old too. It
+   takes control again with your recovery codes or, when your keychain
+   already holds the current key, says how to start again with the same
+   identity.
+3. If no copy of the latest key events is left, the identity is lost, even
+   with its key and its recovery codes: `warded reset --forget-owner`, then
+   create a new one.
+
 **"your identity has two rotations at sequence N"**: someone else held
-enough recovery codes of an earlier state. Nothing can be signed with the
-identity any more: move to a new one with
-`warded owner migrate --from-warded`.
+enough recovery codes of an earlier state. Whatever this computer still
+signs with the identity, nobody who has both rotations accepts it: move to
+a new identity with `warded owner migrate --from-warded`.

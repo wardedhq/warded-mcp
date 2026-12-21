@@ -23,6 +23,7 @@ import (
 	"github.com/wardedhq/warded-mcp/internal/ownerkey"
 	"github.com/wardedhq/warded-mcp/internal/policy"
 	"github.com/wardedhq/warded-mcp/internal/profile"
+	"github.com/wardedhq/warded/protocol/keylog"
 )
 
 // PolicyAuthority runs `warded policy authority send|read
@@ -125,7 +126,8 @@ func ModeText(m policy.AuthorityMode) string {
 	return string(m)
 }
 
-// agentsHolding counts the enabled agents holding a permission of kind.
+// agentsHolding counts the enabled agents holding a permission of kind
+// that counts.
 func (e *Env) agentsHolding(ctx context.Context, kind string) (int, error) {
 	as, err := e.authStore()
 	if err != nil {
@@ -139,12 +141,12 @@ func (e *Env) agentsHolding(ctx context.Context, kind string) (int, error) {
 	if kind == "read" {
 		action = profile.ActionRead
 	}
-	n := 0
+	n, judge := 0, newKeyJudge(snap)
 	for _, a := range snap.Agents {
 		if a.Status != authstore.AgentEnabled {
 			continue
 		}
-		for _, p := range agentPerms(snap, a, e.now()) {
+		for _, p := range judge.counting(agentPerms(snap, a, e.now())) {
 			if p.Row.Action == action {
 				n++
 				break
@@ -195,15 +197,21 @@ func (e *Env) StatusLines(ctx context.Context, w io.Writer, p policy.Policy) {
 	for _, l := range e.wardedWarnings(snap) {
 		fmt.Fprintf(w, "Warning:    %s\n", l)
 	}
-	now := e.now()
+	if note := interruptedMigration(snap); note != "" {
+		fmt.Fprintf(w, "Warning:    %s\n", note)
+	}
+	now, judge := e.now(), newKeyJudge(snap)
 	var agents []string
 	for _, a := range snap.Agents {
 		if a.Status != authstore.AgentEnabled {
 			continue
 		}
 		s := a.Name + " (enabled"
-		if end, ok := latestEnd(agentPerms(snap, a, now)); ok {
+		perms := agentPerms(snap, a, now)
+		if end, ok := latestEnd(judge.counting(perms)); ok {
 			s += ", " + e.until(end)
+		} else if len(perms) > 0 {
+			s += ", no permission that counts"
 		} else {
 			s += ", no permission"
 		}
@@ -217,6 +225,7 @@ func (e *Env) StatusLines(ctx context.Context, w io.Writer, p policy.Policy) {
 		if a.Status != authstore.AgentEnabled {
 			continue
 		}
+		e.deadLines(w, snap, judge, a, agentPerms(snap, a, now))
 		if missing := e.missingAliases(snap, a, now); len(missing) > 0 {
 			fmt.Fprintf(w, "Warning:    %s now has another identifier that the permissions of %s do not list — "+
 				"run `warded agent grant %s --refresh`\n", strings.Join(e.chatLabels(missing), ", "), a.Name, a.Name)
@@ -287,11 +296,15 @@ func refusalHint(code, agent string) string {
 		return "start it with `warded agent run NAME`"
 	case "E_REVOCATION_STALE":
 		return "run `warded owner renew`"
-	case profile.ErrReqRecipient:
+	case profile.ErrReqRecipient, keylog.EKeyCompromised:
 		if agent == "" {
 			agent = "NAME"
 		}
-		return "run `warded agent grant " + agent + " --refresh`"
+		hint := "run `warded agent grant " + agent + " --refresh`"
+		if code == keylog.EKeyCompromised {
+			hint = "check the agent, then " + hint
+		}
+		return hint
 	}
 	return ""
 }
@@ -437,6 +450,18 @@ func detailField(detail, key string) string {
 		}
 	}
 	return ""
+}
+
+// PermissionsUsed reports whether the install of dataDir has, or had, an
+// owner or agents, from its files alone. The agents folder is not enough:
+// an owner can be pinned or recovered before the first agent is added.
+func PermissionsUsed(dataDir string) bool {
+	for _, p := range []string{agentkey.Dir(dataDir), OwnerLockPath(dataDir), KELPath(dataDir)} {
+		if _, err := os.Lstat(p); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // DeleteAgentItems deletes the credential items of the named agents, the

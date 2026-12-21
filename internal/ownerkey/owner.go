@@ -116,8 +116,16 @@ func Create(ss keystore.SecretStore, r io.Reader) (*Owner, error) {
 		return nil, fmt.Errorf("ownerkey: random: %w", err)
 	}
 	o := newOwner(ss, Item{Seed: seed, LogHead: bytes.Clone(authstore.ZeroHead)})
-	if err := o.save(); err != nil {
+	b, err := o.item.Encode()
+	if err != nil {
 		return nil, err
+	}
+	defer clear(b)
+	switch err := ss.Create(b); {
+	case errors.Is(err, keystore.ErrExists): // stored since Load
+		return nil, ErrExists
+	case err != nil:
+		return nil, fmt.Errorf("ownerkey: save: %w", err)
 	}
 	return o, nil
 }

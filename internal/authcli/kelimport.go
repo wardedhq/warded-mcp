@@ -5,6 +5,7 @@ package authcli
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -32,6 +33,7 @@ type kelImport struct {
 	res    keylog.Result        // VerifyKeyEvents of the merged log
 	report keylog.IdentityReport
 	events map[string]kelEvent // the merged events, by event_id
+	here   bool                // the owner's key is held here: the fork blocks it
 }
 
 // kelEvent is the part of a key event payload the import shows.
@@ -53,6 +55,108 @@ func readKELEvent(e canonical.Value) kelEvent {
 // the check and the write (another command ran meanwhile).
 var errKELChanged = errors.New("the key events held for your owner changed while this command ran; " +
 	"nothing was imported. Run it again")
+
+// errKELTooMany: the merged log has more events than a log holds.
+var errKELTooMany = errors.New("too many key events")
+
+// tooManyError is errKELTooMany with their number.
+type tooManyError int
+
+func (e tooManyError) Error() string {
+	return fmt.Sprintf("your owner identity would have %d key events, more than %d: this version cannot check "+
+		"permissions against them; nothing was imported", int(e), keylog.MaxEvents)
+}
+
+func (e tooManyError) Is(target error) bool { return target == errKELTooMany }
+
+// planBundleKEL applies the policy of `owner kel import` to the key events
+// of the owner that an agreement bundle carries, evs: anyone who holds the
+// agreement can send a bundle, and these events decide which keys count for
+// the owner. It returns what there is to import, nil for nothing new.
+//
+// Events that an owner held here does not have are refused: this computer
+// makes them, so the identity was rotated elsewhere, or this database is an
+// older one.
+//
+// A fork of such an owner is offered as evidence (foundFork). The agreement
+// is not added, whatever the human answers.
+func (e *Env) planBundleKEL(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot,
+	evs []authstore.KeyEvent) (*kelImport, error) {
+	owner := snap.Owner()
+	if len(evs) == 0 {
+		return nil, nil
+	}
+	vals := make([]canonical.Value, len(evs))
+	for i, ev := range evs {
+		v, err := canonical.Parse(ev.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		vals[i] = v
+	}
+	imp, err := planKELImport(owner, heldEvents(snap, owner), canonical.Encode(keylog.Log(vals...)))
+	if errors.Is(err, errKELTooMany) && snap.OwnerMode() == authstore.OwnerModeWarded {
+		// A long branch of a fork: what proves it is enough.
+		var bundle [][]byte
+		for _, ev := range evs {
+			bundle = append(bundle, ev.Bytes)
+		}
+		k, merr := mergeKEL(owner, heldEnvelopes(snap, owner), bundle)
+		if merr == nil && k.Report.Fork != nil {
+			if len(k.Events) == len(snap.KeyEventsOf(owner)) {
+				return nil, nil // held already
+			}
+			return nil, e.bundleFork(ctx, as, snap, evs)
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the bundle carries key events of your owner that cannot be imported: %w, and the "+
+			"agreement was not added", err)
+	}
+	if len(imp.add) == 0 {
+		return nil, nil
+	}
+	if snap.OwnerMode() != authstore.OwnerModeWarded {
+		e.printFork(imp)
+		return imp, nil
+	}
+	if imp.report.Fork != nil {
+		return nil, e.bundleFork(ctx, as, snap, evs)
+	}
+	for _, ev := range imp.add {
+		k := imp.events[ev.ID]
+		e.printf("Unknown here: event %s (sequence %d, %s).\n", ev.ID, k.sequence, keyText(k.key))
+	}
+	return nil, fmt.Errorf("the bundle carries %s of your owner identity that this computer, which signs for it, does not "+
+		"hold: someone rotated it elsewhere with your recovery codes, or this database was restored from a backup. The "+
+		"agreement was not added. If it was you, take control again here with your latest key events: `warded owner "+
+		"recover --kel FILE`", plural(len(imp.add), "key event", "key events"))
+}
+
+// bundleFork is foundFork for the key events evs of the owner held here, from
+// an agreement bundle.
+func (e *Env) bundleFork(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot, evs []authstore.KeyEvent) error {
+	snap, release, err := e.releasable(ctx, as, snap)
+	if err != nil {
+		return err
+	}
+	defer release()
+	x := snap.Owner()
+	var file [][]byte
+	for _, ev := range evs {
+		file = append(file, ev.Bytes)
+	}
+	k, err := mergeKEL(x, heldEnvelopes(snap, x), envelopes(readKELFile(e.DataDir, x)), file)
+	if err != nil {
+		return err
+	}
+	if snap.OwnerMode() != authstore.OwnerModeWarded || k.Report.Fork == nil {
+		return errKELChanged // another command ran meanwhile
+	}
+	e.println("The agreement carries key events of your owner identity that are not held here.")
+	_, err = e.foundFork(ctx, as, snap, k)
+	return fmt.Errorf("the agreement was not added: %w", err)
+}
 
 // unreadable reports whether code is a note of K1 or K4: an element this
 // version cannot read (RFC-0002 §6.1).
@@ -124,8 +228,7 @@ func planKELImport(owner string, held []authstore.KeyEvent, data []byte) (*kelIm
 	// usable and the file's copy is (keylog.Merge).
 	merged := keylog.Merge(append(all, file...))
 	if len(merged) > keylog.MaxEvents {
-		return nil, fmt.Errorf("your owner identity would have %d key events, more than %d: this version cannot check "+
-			"permissions against them; nothing was imported", len(merged), keylog.MaxEvents)
+		return nil, tooManyError(len(merged))
 	}
 	imp.res = keylog.VerifyKeyEvents(canonical.Encode(keylog.Log(merged...)))
 	code := resultCode(imp.res)

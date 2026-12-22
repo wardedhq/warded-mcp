@@ -115,7 +115,7 @@ func (d *Decision) limitKey() string {
 // record are written, unless the agent's refusals of this minute are
 // capped. It sets d.RecordID when a record was written.
 func (g *Gate) Refuse(ctx context.Context, d *Decision) error {
-	write, mark := g.limit.allow(d.limitKey(), d.At)
+	write, mark := g.limit.allow(d.limitKey(), limitClass(audit.KindAuthorityDenied, d), d.At)
 	d.RecordID = ""
 	lifetime := d.Code == profile.ErrReqLifetime && d.RequestID != "" && !d.claimed
 	if !write && !d.claimed && !lifetime {
@@ -185,7 +185,7 @@ func (g *Gate) Observe(ctx context.Context, pv *Decision) error {
 	)
 	lifetime := func() bool { return pv.Code == profile.ErrReqLifetime && pv.RequestID != "" }
 	if !pv.OK() {
-		if write, mark = g.limit.allow(pv.limitKey(), pv.At); !write && !lifetime() {
+		if write, mark = g.limit.allow(pv.limitKey(), limitClass(audit.KindAuthorityPreview, pv), pv.At); !write && !lifetime() {
 			return nil
 		}
 	}
@@ -199,7 +199,7 @@ func (g *Gate) Observe(ctx context.Context, pv *Decision) error {
 				write = true
 			case errors.Is(err, authstore.ErrReplay):
 				pv.Code = profile.ErrReqReplay
-				write, mark = g.limit.allow(pv.limitKey(), pv.At)
+				write, mark = g.limit.allow(pv.limitKey(), limitClass(audit.KindAuthorityPreview, pv), pv.At)
 			default:
 				return err
 			}

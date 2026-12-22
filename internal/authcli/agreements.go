@@ -3,6 +3,7 @@
 package authcli
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -323,8 +324,26 @@ func (e *Env) AgreementAdd(ctx context.Context, args []string) error {
 		e.printf("  %s: %s\n", display(x.Role), e.actorLabel(snap, h, x.Actor))
 	}
 	e.printf("State now: %s\n", stateLine(res))
+	// The owner's own key events go through the policy of `owner kel
+	// import`; those of the other participants are only evidence.
+	var own []authstore.KeyEvent
+	p.events = slices.DeleteFunc(p.events, func(k authstore.KeyEvent) bool {
+		if k.Identity == owner {
+			own = append(own, k)
+		}
+		return k.Identity == owner
+	})
+	imp, err := e.planBundleKEL(ctx, as, snap, own)
+	if err != nil {
+		return err
+	}
 	if err := e.ConfirmCode("To add it"); err != nil {
 		return err
+	}
+	if imp != nil {
+		if err := e.approveKEL(ctx, imp, "The agreement carries key events of your owner that are not held here. "); err != nil {
+			return err
+		}
 	}
 	held := func(id string, ids []string) bool { return slices.Contains(ids, id) }
 	var heldD, heldS, heldK, heldC []string
@@ -375,12 +394,18 @@ func (e *Env) AgreementAdd(ctx context.Context, args []string) error {
 				}
 			}
 		}
+		if imp != nil {
+			return imp.put(tx)
+		}
 		return nil
 	})
 	if err != nil {
 		return explainTamper(err)
 	}
 	e.printf("Added the agreement %s with %s.\n", h.title(), e.withLabel(snap, h))
+	if imp != nil {
+		e.printImported(imp)
+	}
 	return nil
 }
 
@@ -425,7 +450,23 @@ func (e *Env) AgreementList(ctx context.Context, args []string) error {
 }
 
 // consentOf describes the consent of actor to a held agreement version.
+// Several can be held (a new one replaces one that stopped counting): the
+// one described is one that counts, else one that is not revoked, else a
+// revoked one; among those, the newest, as in gate.AgreementBundle.
 func (e *Env) consentOf(snap *authstore.Snapshot, versionID, actor string, now int64) string {
+	type held struct {
+		rank     int // 0 counts, 1 does not, 2 revoked
+		signedAt int64
+		id, text string
+	}
+	judges, revoked := map[string]keyJudge{}, revokedIDs(snap)
+	judge := func(x string) keyJudge {
+		if _, ok := judges[x]; !ok {
+			judges[x] = newKeyJudgeOf(snap, x)
+		}
+		return judges[x]
+	}
+	var best *held
 	for _, c := range snap.Consents {
 		if c.VersionID != versionID {
 			continue
@@ -434,29 +475,65 @@ func (e *Env) consentOf(snap *authstore.Snapshot, versionID, actor string, now i
 		if !ok || strMember(p, "participant") != actor {
 			continue
 		}
-		via := strMember(p, "authority")
-		if via == "" {
-			return "consented"
+		h := held{id: c.ID}
+		h.signedAt, _ = authstore.UnixTime(strMember(p, "signed_at"))
+		h.rank, h.text = e.consentText(snap, c, actor, strMember(p, "authority"), judge, revoked, now)
+		if best == nil || cmp.Or(cmp.Compare(h.rank, best.rank), cmp.Compare(best.signedAt, h.signedAt),
+			cmp.Compare(best.id, h.id)) < 0 {
+			best = &h
 		}
-		chain, err := gate.ConsentChain(snap, c)
-		if err != nil || len(chain) == 0 {
-			return "consented through a delegation not held here"
-		}
-		leaf := chain[0]
-		who := shortDID(leaf.Audience)
-		if a, ok := snap.AgentByDID(leaf.Audience); ok {
-			who = "agent " + a.Name
-		}
-		if revokedIDs(snap)[leaf.ID] {
-			return "consent by " + who + ": revoked"
-		}
-		end := e.ends(unixTime(leaf.NotAfter))
-		if leaf.NotAfter < now {
-			end = "ended " + e.clock(unixTime(leaf.NotAfter))
-		}
-		return "consent by " + who + ", " + end
 	}
-	return "no consent held"
+	if best == nil {
+		return "no consent held"
+	}
+	return best.text
+}
+
+// consentText describes, for consentOf, the consent c of actor: signed by
+// actor itself, or made through the delegation via. judge returns the judge
+// of the keys of an identity.
+func (e *Env) consentText(snap *authstore.Snapshot, c authstore.Consent, actor, via string, judge func(string) keyJudge,
+	revoked map[string]bool, now int64) (rank int, text string) {
+	if via == "" {
+		if code := judge(actor).consentCode(c.Bytes); code != "" {
+			return 1, "consented: " + consentNotCounting(code, actor == snap.Owner())
+		}
+		return 0, "consented"
+	}
+	chain, err := gate.ConsentChain(snap, c)
+	if err != nil || len(chain) == 0 {
+		return 0, "consented through a delegation not held here"
+	}
+	leaf := chain[0]
+	who := shortDID(leaf.Audience)
+	if a, ok := snap.AgentByDID(leaf.Audience); ok {
+		who = "agent " + a.Name
+	}
+	if revoked[leaf.ID] {
+		return 2, "consent by " + who + ": revoked"
+	}
+	if code := judge(leaf.Issuer).code(authstore.LogDelegation, leaf.Bytes); code != "" {
+		return 1, "consent by " + who + ": " + consentNotCounting(code, leaf.Issuer == snap.Owner())
+	}
+	end := e.ends(unixTime(leaf.NotAfter))
+	if leaf.NotAfter < now {
+		return 1, "consent by " + who + ", ended " + e.clock(unixTime(leaf.NotAfter))
+	}
+	return 0, "consent by " + who + ", " + end
+}
+
+// consentNotCounting says why a consent does not count, with the code of the
+// key behind it: a key of the owner, or of another participant.
+func consentNotCounting(code string, owner bool) string {
+	switch {
+	case !owner && code == keylog.EKELDuplicity:
+		return "DOES NOT COUNT ANY MORE: the key events of its signer fork"
+	case !owner && code == keylog.EKELMissing:
+		return "DOES NOT COUNT: the key events of its signer are missing here"
+	case code == keylog.EKeyCompromised || code == keylog.EKELDuplicity:
+		return "DOES NOT COUNT ANY MORE: " + notCounting(code, 1)
+	}
+	return "DOES NOT COUNT: " + notCounting(code, 1)
 }
 
 // AgreementRemove runs `warded agreement remove A`.
@@ -539,6 +616,12 @@ func (e *Env) AgreementBundleCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	// The bundle carries the owner's key events (W1).
+	snap, release, err := e.releasable(ctx, as, snap)
+	if err != nil {
+		return err
+	}
+	defer release()
 	h, err := findAgreement(snap, args[0])
 	if err != nil {
 		return err

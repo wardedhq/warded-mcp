@@ -131,7 +131,8 @@ func reachable(g map[string][]string, root string) map[string][]string {
 func TestImportGraph(t *testing.T) {
 	files := moduleFiles(t)
 	g := importGraph(files)
-	forbidden := []string{modulePath + "/internal/ownerkey", modulePath + "/internal/authcli"}
+	forbidden := []string{modulePath + "/internal/ownerkey", modulePath + "/internal/ownerkey/recovery",
+		modulePath + "/internal/authcli"}
 	checked := 0
 	for _, r := range []string{"mcpserver", "gate", "relay", "authstore", "agentkey", "evidence", "profile"} {
 		root := modulePath + "/internal/" + r

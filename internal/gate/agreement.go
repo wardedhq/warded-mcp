@@ -153,7 +153,7 @@ func agreementBundle(snap *authstore.Snapshot, versionID string, at int64) (cano
 	}
 	// Every status that revokes a link of the bundle, then the freshest
 	// ones (RFC-0007 §11.1, applied to the agreement bundle).
-	required, recommended, err := selectStatuses(snap.Statuses, links, at)
+	required, recommended, err := selectCounting(snap.Statuses, links, at, countingStatus(snap.KeyEvents))
 	if err != nil {
 		return canonical.Value{}, nil, err
 	}

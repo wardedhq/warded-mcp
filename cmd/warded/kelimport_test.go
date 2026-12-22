@@ -51,10 +51,13 @@ func kelNonce(i int) []byte {
 	return n
 }
 
-func newKELChain() *kelChain {
-	ev := keylog.Event{Kind: keylog.KindInception, Nonce: kelNonce(0), Key: kelDID(kelOpKey(0))}
-	ev.Next = keylog.Commit(ev.Nonce, 1, kelDID(kelRotKey(0)))
-	return &kelChain{x: keylog.Identity(ev.Value()), inc: keylog.Sign(ev.Value(), kelOpKey(0))}
+func newKELChain() *kelChain { return newKELChainAt(0) }
+
+// newKELChainAt is newKELChain with the keys of index i: another identity.
+func newKELChainAt(i int) *kelChain {
+	ev := keylog.Event{Kind: keylog.KindInception, Nonce: kelNonce(i), Key: kelDID(kelOpKey(i))}
+	ev.Next = keylog.Commit(ev.Nonce, 1, kelDID(kelRotKey(i)))
+	return &kelChain{x: keylog.Identity(ev.Value()), inc: keylog.Sign(ev.Value(), kelOpKey(i))}
 }
 
 // rotate returns the rotation of index i after parent, the event of index

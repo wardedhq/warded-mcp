@@ -3,8 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
-  pull_request:
-    branches: [main]
+  pull_request: # any base: stacked pull requests are checked too
 
 permissions:
   contents: read
@@ -25,7 +24,8 @@ jobs:
         with:
           go-version-file: go.mod
       - name: go test -race
-        run: go test -race ./...
+        # cmd/warded alone takes most of the default 10 minutes.
+        run: go test -race -timeout 30m ./...
 
   vet:
     name: Vet and format

@@ -75,3 +75,19 @@ func execRunner(tool string) toolRunner {
 		return out.String(), 0, nil
 	}
 }
+
+func showSecretDialog(ctx context.Context, title, body, secret string) (bool, error) {
+	tool := findDialogTool()
+	if tool == "" {
+		return false, fmt.Errorf("%w: install zenity (or qarma/matedialog) in /usr/bin", ErrDialogUnavailable)
+	}
+	return execShowSecret(ctx, execRunner(tool), title, body, secret)
+}
+
+func enterSecretDialog(ctx context.Context, title, body string) (string, bool, error) {
+	tool := findDialogTool()
+	if tool == "" {
+		return "", false, fmt.Errorf("%w: install zenity (or qarma/matedialog) in /usr/bin", ErrDialogUnavailable)
+	}
+	return execEnterSecret(ctx, execRunner(tool), title, body)
+}

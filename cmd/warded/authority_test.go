@@ -976,7 +976,7 @@ func TestResetAndAdoption(t *testing.T) {
 	if err != nil || !o.IsRevoked(oldRead.ID) {
 		t.Fatal("revoked set")
 	}
-	ownerDID := o.DID()
+	ownerDID := o.Issuer()
 
 	h.secrets.clearLoads()
 	r := h.must(cmdReset, nil, "delete everything")

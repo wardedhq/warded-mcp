@@ -25,6 +25,8 @@ type unwritable struct{ keystore.SecretStore }
 
 func (unwritable) Store([]byte) error { return errors.New("keychain: user canceled") }
 
+func (unwritable) Create([]byte) error { return errors.New("keychain: user canceled") }
+
 // gateCheck runs the gate of this install on a get_messages call carrying
 // the request env, at `at`.
 func (h *secHarness) gateCheck(env canonical.Value, chat string, at time.Time) *gate.Decision {

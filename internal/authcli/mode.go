@@ -5,8 +5,10 @@ package authcli
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"slices"
 	"strconv"
@@ -21,6 +23,7 @@ import (
 	"github.com/wardedhq/warded-mcp/internal/ownerkey"
 	"github.com/wardedhq/warded-mcp/internal/policy"
 	"github.com/wardedhq/warded-mcp/internal/profile"
+	"github.com/wardedhq/warded/protocol/keylog"
 )
 
 // PolicyAuthority runs `warded policy authority send|read
@@ -123,7 +126,8 @@ func ModeText(m policy.AuthorityMode) string {
 	return string(m)
 }
 
-// agentsHolding counts the enabled agents holding a permission of kind.
+// agentsHolding counts the enabled agents holding a permission of kind
+// that counts.
 func (e *Env) agentsHolding(ctx context.Context, kind string) (int, error) {
 	as, err := e.authStore()
 	if err != nil {
@@ -137,12 +141,12 @@ func (e *Env) agentsHolding(ctx context.Context, kind string) (int, error) {
 	if kind == "read" {
 		action = profile.ActionRead
 	}
-	n := 0
+	n, judge := 0, newKeyJudge(snap)
 	for _, a := range snap.Agents {
 		if a.Status != authstore.AgentEnabled {
 			continue
 		}
-		for _, p := range agentPerms(snap, a, e.now()) {
+		for _, p := range judge.counting(agentPerms(snap, a, e.now())) {
 			if p.Row.Action == action {
 				n++
 				break
@@ -190,15 +194,24 @@ func (e *Env) StatusLines(ctx context.Context, w io.Writer, p policy.Policy) {
 		owner = "none"
 	}
 	fmt.Fprintf(w, "Owner:      %s        Gateway: %s\n", shortDID(owner), shortDID(g))
-	now := e.now()
+	for _, l := range e.wardedWarnings(snap) {
+		fmt.Fprintf(w, "Warning:    %s\n", l)
+	}
+	if note := interruptedMigration(snap); note != "" {
+		fmt.Fprintf(w, "Warning:    %s\n", note)
+	}
+	now, judge := e.now(), newKeyJudge(snap)
 	var agents []string
 	for _, a := range snap.Agents {
 		if a.Status != authstore.AgentEnabled {
 			continue
 		}
 		s := a.Name + " (enabled"
-		if end, ok := latestEnd(agentPerms(snap, a, now)); ok {
+		perms := agentPerms(snap, a, now)
+		if end, ok := latestEnd(judge.counting(perms)); ok {
 			s += ", " + e.until(end)
+		} else if len(perms) > 0 {
+			s += ", no permission that counts"
 		} else {
 			s += ", no permission"
 		}
@@ -212,12 +225,15 @@ func (e *Env) StatusLines(ctx context.Context, w io.Writer, p policy.Policy) {
 		if a.Status != authstore.AgentEnabled {
 			continue
 		}
-		if missing := e.missingAliases(snap, a, now); len(missing) > 0 {
+		e.deadLines(w, snap, judge, a, agentPerms(snap, a, now))
+		if missing := e.missingAliases(snap, a, now); len(missing) > 0 && heldFork(snap) == nil {
 			fmt.Fprintf(w, "Warning:    %s now has another identifier that the permissions of %s do not list — "+
 				"run `warded agent grant %s --refresh`\n", strings.Join(e.chatLabels(missing), ", "), a.Name, a.Name)
 		}
 	}
-	if due, _, ok := renewalDue(snap, now); ok {
+	if due, _, ok := renewalDue(snap, now); ok && heldFork(snap) != nil {
+		fmt.Fprintf(w, "Renewal:    none possible: a permission goes stale %s\n", due.In(e.loc()).Format("2006-01-02 15:04"))
+	} else if ok {
 		fmt.Fprintf(w, "Renewal:    due %s — run `warded owner renew` before then\n",
 			due.In(e.loc()).Format("2006-01-02 15:04"))
 	}
@@ -258,7 +274,8 @@ func (e *Env) refusedLine(ctx context.Context) string {
 	if agent != "" {
 		latest += " from " + agent
 	}
-	switch hint := refusalHint(code, agent); {
+	hint := e.refusalHintFor(ctx, code, agent)
+	switch {
 	case code == profile.ErrReqMissing:
 		latest += " from an AI app without an agent key — " + hint
 	case hint != "":
@@ -273,6 +290,19 @@ func validCode(code string) bool {
 	return strings.HasPrefix(code, "E_") && !strings.ContainsFunc(code, func(r rune) bool { return (r < 'A' || r > 'Z') && r != '_' })
 }
 
+// refusalHintFor is refusalHint, without the commands that a blocked owner
+// refuses: `warded status` names the way out.
+func (e *Env) refusalHintFor(ctx context.Context, code, agent string) string {
+	if code != profile.ErrReqMissing {
+		if as, err := e.authStore(); err == nil {
+			if snap, err := as.Snapshot(ctx); err == nil && heldFork(snap) != nil {
+				return ""
+			}
+		}
+	}
+	return refusalHint(code, agent)
+}
+
 // refusalHint is what to do about a refusal, or a call preview mode says
 // would be refused, with code from agent ("" for an unknown agent): ""
 // when nothing in particular.
@@ -282,11 +312,15 @@ func refusalHint(code, agent string) string {
 		return "start it with `warded agent run NAME`"
 	case "E_REVOCATION_STALE":
 		return "run `warded owner renew`"
-	case profile.ErrReqRecipient:
+	case profile.ErrReqRecipient, keylog.EKeyCompromised:
 		if agent == "" {
 			agent = "NAME"
 		}
-		return "run `warded agent grant " + agent + " --refresh`"
+		hint := "run `warded agent grant " + agent + " --refresh`"
+		if code == keylog.EKeyCompromised {
+			hint = "check the agent, then " + hint
+		}
+		return hint
 	}
 	return ""
 }
@@ -389,7 +423,7 @@ func (e *Env) previewSummary(ctx context.Context, kinds ...string) []string {
 			if c.code == profile.ErrReqMissing {
 				who = "an AI app without an agent key"
 			}
-			if hint := refusalHint(c.code, name); hint != "" {
+			if hint := e.refusalHintFor(ctx, c.code, name); hint != "" {
 				who = strings.TrimPrefix(who+" — "+hint, " — ")
 			}
 			if who != "" {
@@ -434,6 +468,18 @@ func detailField(detail, key string) string {
 	return ""
 }
 
+// PermissionsUsed reports whether the install of dataDir has, or had, an
+// owner or agents, from its files alone. The agents folder is not enough:
+// an owner can be pinned or recovered before the first agent is added.
+func PermissionsUsed(dataDir string) bool {
+	for _, p := range []string{agentkey.Dir(dataDir), OwnerLockPath(dataDir), KELPath(dataDir)} {
+		if _, err := os.Lstat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // DeleteAgentItems deletes the credential items of the named agents, the
 // agents' directory and, when forgetOwner, the owner identity. It is the
 // last step of `warded reset`, which lists them first.
@@ -452,6 +498,12 @@ func DeleteAgentItems(secret func(string) keystore.SecretStore, dataDir string, 
 	if forgetOwner {
 		if err := ownerkey.Forget(secret(keystore.OwnerAccountFor(dataDir, platformDefault))); err != nil {
 			errs = append(errs, fmt.Errorf("delete the owner identity: %w", err))
+		}
+		if err := ownerkey.Forget(secret(keystore.OwnerNextAccountFor(dataDir, platformDefault))); err != nil {
+			errs = append(errs, fmt.Errorf("delete the next owner key: %w", err))
+		}
+		if err := os.Remove(KELPath(dataDir)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
 		}
 	}
 	return errs

@@ -77,7 +77,7 @@ func assemble(snap *authstore.Snapshot, env canonical.Value, authorityID string,
 		delegations = append(delegations, v)
 		links = append(links, link{id: d.ID, issuer: d.Issuer, checkStatus: checkOf(v) == authority.CheckStatus})
 	}
-	required, recommended, err := selectStatuses(snap.Statuses, links, at)
+	required, recommended, err := selectCounting(snap.Statuses, links, at, countingStatus(snap.KeyEvents))
 	if err != nil {
 		return assembled{}, err
 	}
@@ -159,12 +159,60 @@ func checkOf(envelope canonical.Value) string {
 //     of its issuer with the greatest issued_at not later than at that
 //     lists it in active, so that it can be fresh. A status dated after
 //     at is never chosen: it cannot make the link fresh at at and would
-//     displace one that does.
+//     displace one that does. Nor is one whose key does not count while
+//     another one does (selectCounting).
 //
 // Both are deduplicated by status id. More required statuses than a
 // bundle holds is errStatusLimit; recommended ones are dropped first when
 // the total exceeds it.
 func selectStatuses(held []authstore.Status, links []link, at int64) (required, recommended []authstore.Status, err error) {
+	return selectCounting(held, links, at, func(authstore.Status) bool { return true })
+}
+
+// countingStatus returns the judge of the keys that signed held statuses,
+// under the key events held: a verifier ignores a status whose key does not
+// count (RFC-0002 §7), as one signed after a fork, so it proves no freshness.
+// When the key events of an issuer cannot be judged, every status of it is
+// taken as counting: the verifier says what is wrong.
+func countingStatus(held []authstore.KeyEvent) func(authstore.Status) bool {
+	states := map[string]*keylog.State{}
+	stateOf := func(x string) *keylog.State {
+		if st, ok := states[x]; ok {
+			return st
+		}
+		states[x] = nil
+		events, err := keyEventsOf(held, []link{{issuer: x}})
+		if err != nil {
+			return nil
+		}
+		if st := keylog.Check(events); st.Code == "" {
+			states[x] = st
+		}
+		return states[x]
+	}
+	return func(s authstore.Status) bool {
+		if !identity.IsDIDWarded(s.Issuer) {
+			return true
+		}
+		st := stateOf(s.Issuer)
+		v, err := canonical.Parse(s.Bytes)
+		if st == nil || err != nil {
+			return true
+		}
+		payload, _ := v.Get("payload")
+		sig, _ := v.Get("signature")
+		key, _ := sig.Get("key")
+		seal := func() string { return keylog.Seal(authority.TagRevocationStatus, payload) }
+		return st.KeyState(s.Issuer, key.Str, seal).Code == ""
+	}
+}
+
+// selectCounting is selectStatuses with counts, which tells whether the key
+// of a status counts: the newest status that lists a link in active is taken
+// among those that count, and among the others only when there is none. The
+// required ones are not concerned: a verifier decides what they revoke.
+func selectCounting(held []authstore.Status, links []link, at int64, counts func(authstore.Status) bool) (required,
+	recommended []authstore.Status, err error) {
 	if len(links) == 0 {
 		return nil, nil, nil
 	}
@@ -209,6 +257,7 @@ func selectStatuses(held []authstore.Status, links []link, at int64) (required, 
 			continue
 		}
 		var best *authstore.Status
+		bestCounts := false
 		for i := range held {
 			s := &held[i]
 			if s.Issuer != l.issuer || s.IssuedAt > at {
@@ -221,8 +270,10 @@ func selectStatuses(held []authstore.Status, links []link, at int64) (required, 
 			if !slices.Contains(ls.active, l.id) {
 				continue
 			}
-			if best == nil || s.IssuedAt > best.IssuedAt || (s.IssuedAt == best.IssuedAt && s.ID > best.ID) {
-				best = s
+			c := counts(*s)
+			if best == nil || c && !bestCounts || c == bestCounts && (s.IssuedAt > best.IssuedAt ||
+				s.IssuedAt == best.IssuedAt && s.ID > best.ID) {
+				best, bestCounts = s, c
 			}
 		}
 		if best != nil && !chosen[best.ID] {

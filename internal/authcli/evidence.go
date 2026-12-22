@@ -94,6 +94,12 @@ func (e *Env) EvidenceExport(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	// The bundles carry the owner's key events (W1).
+	snap, release, err := e.releasable(ctx, as, snap)
+	if err != nil {
+		return err
+	}
+	defer release()
 	var since int64
 	if x.since > 0 {
 		since = e.now().Add(-x.since).Unix()

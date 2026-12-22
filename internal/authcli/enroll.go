@@ -397,7 +397,15 @@ func (e *Env) StatusAdd(ctx context.Context, args []string) error {
 		return err
 	}
 	err = as.Update(ctx, "status add", func(tx *authstore.Tx) error {
-		return tx.PutStatus(authstore.Status{ID: id, Issuer: owner, IssuedAt: issued, Bytes: raw})
+		if err := tx.PutStatus(authstore.Status{ID: id, Issuer: owner, IssuedAt: issued, Bytes: raw}); err != nil {
+			return err
+		}
+		if newKeyJudge(tx.Before).code(authstore.LogStatus, raw) != "" {
+			return nil
+		}
+		// Recorded here too: the status stops counting if its key is
+		// declared compromised later, the revocation does not.
+		return putRevokedBy(tx, owner, raw)
 	})
 	if err != nil {
 		return explainTamper(err)

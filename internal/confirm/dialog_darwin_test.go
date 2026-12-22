@@ -38,3 +38,25 @@ func TestOsascriptIgnoresPATH(t *testing.T) {
 		t.Fatalf("code in argv: %q", cmd.Args)
 	}
 }
+
+// The secret dialogs put the secret in the script, which goes on stdin:
+// never on osascript's command line.
+func TestSecretScriptOnStdin(t *testing.T) {
+	const secret = "WR1-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-YZA2"
+	script, err := secretScript("Recovery code 1 of 3\n\n"+secret, "warded", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(script, secret) || !strings.Contains(script, WrittenDownLabel) ||
+		strings.Contains(script, "defaultAnswer") {
+		t.Fatalf("show script: %s", script)
+	}
+	entry, err := secretScript("Type recovery code 1 of 3", "warded", true)
+	if err != nil || !strings.Contains(entry, `"hiddenAnswer":true`) || !strings.Contains(entry, "res.textReturned") {
+		t.Fatalf("entry script: %v %s", err, entry)
+	}
+	cmd := osascriptCommand(context.Background(), script)
+	if strings.Contains(strings.Join(cmd.Args, " "), secret) || strings.Join(cmd.Env, "\n") != dialogPathEnv {
+		t.Fatalf("secret in argv or environment: %q %q", cmd.Args, cmd.Env)
+	}
+}

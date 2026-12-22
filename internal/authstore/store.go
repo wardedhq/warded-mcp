@@ -339,6 +339,9 @@ type Tx struct {
 	// Before is the verified state at the start of the transaction. It is
 	// not updated by the writes of this transaction.
 	Before *Snapshot
+	// Detail is the detail of the authority.changed entry: Update's, unless
+	// fn sets another one (it names what fn built from Before).
+	Detail string
 }
 
 // SQL returns the underlying transaction, for the caller's own writes that
@@ -353,6 +356,12 @@ func (t *Tx) put(r record) error {
 // PutSetting writes an authority setting.
 func (t *Tx) PutSetting(key string, value []byte) error {
 	return t.put(Setting{Key: key, Value: value})
+}
+
+// DeleteSetting deletes an authority setting.
+func (t *Tx) DeleteSetting(key string) error {
+	t.changed = true
+	return del(t.ctx, t.tx, tableSettings, key)
 }
 
 // PutAgent inserts or replaces an agent.
@@ -450,26 +459,27 @@ func (t *Tx) Audit(kind, detail string) error {
 // Update runs fn in one IMMEDIATE transaction, after verifying the stored
 // state (a tampered state is never re-signed). If fn wrote any authority
 // row, an authority.changed audit entry with detail is appended and the
-// set MAC is bound to it. Nothing is written if fn returns an error.
+// set MAC is bound to it. Nothing is written if fn returns an error. When
+// Update returns nil, what fn wrote is on the disk (see durableTx).
 func (s *Store) Update(ctx context.Context, detail string, fn func(*Tx) error) error {
-	tx, err := s.st.DB.BeginTx(ctx, nil) // _txlock=immediate
+	tx, err := beginDurable(ctx, s.st.DB)
 	if err != nil {
 		return fmt.Errorf("authstore: update: %w", err)
 	}
-	defer func() { _ = tx.Rollback() }()
-	if err := requireEnabled(ctx, tx); err != nil {
+	defer tx.close(ctx)
+	if err := requireEnabled(ctx, tx.Tx); err != nil {
 		return err
 	}
-	before, err := s.load(ctx, tx)
+	before, err := s.load(ctx, tx.Tx)
 	if err != nil {
 		return err
 	}
-	t := &Tx{ctx: ctx, s: s, tx: tx, Before: before}
+	t := &Tx{ctx: ctx, s: s, tx: tx.Tx, Before: before, Detail: detail}
 	if err := fn(t); err != nil {
 		return err
 	}
 	if t.changed {
-		if err := s.rebind(ctx, tx, detail); err != nil {
+		if err := s.rebind(ctx, tx.Tx, t.Detail); err != nil {
 			return err
 		}
 	}

@@ -37,19 +37,16 @@ func (e *Env) AgentAdd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	snap, _, err := e.snapshot(ctx, as)
+	// It creates the owner too when there is none, and replaces whatever key
+	// the keychain holds under this name: two of them must not run at once.
+	release, err := e.lockOwner()
 	if err != nil {
 		return err
 	}
-	if snap.Owner() == "" { // this command creates the owner too
-		release, err := e.lockOwner()
-		if err != nil {
-			return err
-		}
-		defer release()
-		if snap, _, err = e.snapshot(ctx, as); err != nil { // as of the lock
-			return err
-		}
+	defer release()
+	snap, _, err := e.snapshot(ctx, as)
+	if err != nil {
+		return err
 	}
 	if a, ok := snap.Agent(name); ok {
 		if a.Status == authstore.AgentRevoked {
@@ -87,6 +84,9 @@ func (e *Env) AgentAdd(ctx context.Context, args []string) error {
 		return fmt.Errorf("create the key of agent %s: %w", name, err)
 	}
 	err = as.Update(ctx, "agent added: "+name, func(tx *authstore.Tx) error {
+		if _, ok := tx.Before.Agent(name); ok {
+			return fmt.Errorf("agent %s was added meanwhile; nothing was changed", name)
+		}
 		if err := tx.PutAgent(authstore.Agent{Name: name, DID: ag.DID(), Account: keystore.AgentAccountFor(e.DataDir,
 			e.PlatformDefault, name), Status: authstore.AgentEnabled, CreatedAt: e.now().Unix()}); err != nil {
 			return err

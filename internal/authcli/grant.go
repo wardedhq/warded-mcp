@@ -345,7 +345,10 @@ func (e *Env) AgentGrant(ctx context.Context, args []string) error {
 	if err := checkNewPermissions(s, objs, status, now); err != nil {
 		return err
 	}
-	if err := e.commit(ctx, s, "agent grant: "+a.Name, append(objs, status), nil); err != nil {
+	err = e.commit(ctx, s, "agent grant: "+a.Name, append(objs, status), func(tx *authstore.Tx) error {
+		return s.unchangedFor(tx, a.Name)
+	})
+	if err != nil {
 		return err
 	}
 	if err := e.writeLeaves(ctx, s.as, a.Name); err != nil {
@@ -414,6 +417,9 @@ func (e *Env) recordRevoked(ctx context.Context, s *signer, perms []perm, now ti
 		rows = append(rows, authstore.Revoked{ID: p.Row.ID, NotAfter: p.Row.NotAfter, RevokedAt: now.Unix()})
 	}
 	err := s.as.Update(ctx, "permissions replaced", func(tx *authstore.Tx) error {
+		if err := s.unchanged(tx); err != nil { // since the dialog opened
+			return err
+		}
 		for _, r := range rows {
 			if err := tx.PutRevoked(r); err != nil {
 				return err
@@ -572,15 +578,23 @@ func (e *Env) refresh(ctx context.Context, s *signer, a authstore.Agent) error {
 	}
 	var again, more []string
 	for _, c := range changes {
+		from := "" // a permission that has not started yet starts when it did
+		if start := unixTime(c.old.Row.NotBefore); start.After(now) {
+			from = "from " + e.clock(start) + " "
+		}
 		line := verb(c.old.Row.Action) + " " + strings.Join(e.chatLabels(c.old.Resources), ", ")
 		if len(c.added) > 0 {
-			more = append(more, line+": + "+strings.Join(c.added, ", "))
+			add := line
+			if from != "" {
+				add += " (" + from + e.until(c.old.end()) + ")"
+			}
+			more = append(more, add+": + "+strings.Join(c.added, ", "))
 		}
 		if c.dead {
 			if c.old.Row.Agreement != "" {
 				line += ", under your agreement " + agreementLabel(s.snap, c.old.Row.Agreement)
 			}
-			again = append(again, line+", "+e.until(c.old.end()))
+			again = append(again, line+", "+from+e.until(c.old.end()))
 		}
 	}
 	title, body := fmt.Sprintf("Update the permissions of %s?", a.Name), ""
@@ -611,9 +625,10 @@ func (e *Env) refresh(ctx context.Context, s *signer, a authstore.Agent) error {
 	var revoked []string
 	for _, c := range changes {
 		end := c.old.end()
-		maxAge := min(durSecs(c.old.MaxAge), end.Sub(now))
+		start := startOf(c.old.Row, now)
+		maxAge := min(durSecs(c.old.MaxAge), end.Sub(start))
 		maxAge = max(maxAge, profile.MinMaxAge)
-		d, err := e.newDelegation(s.owner.Issuer(), a.DID, g0, c.old.Row.Action, c.res, now, end, maxAge)
+		d, err := e.newDelegation(s.owner.Issuer(), a.DID, g0, c.old.Row.Action, c.res, start, end, maxAge)
 		if err != nil {
 			return err
 		}
@@ -641,7 +656,10 @@ func (e *Env) refresh(ctx context.Context, s *signer, a authstore.Agent) error {
 	if err := checkNewPermissions(s, objs, status, now); err != nil {
 		return err
 	}
-	if err := e.commit(ctx, s, "agent grant --refresh: "+a.Name, append(objs, status), nil); err != nil {
+	err = e.commit(ctx, s, "agent grant --refresh: "+a.Name, append(objs, status), func(tx *authstore.Tx) error {
+		return s.unchangedFor(tx, a.Name)
+	})
+	if err != nil {
 		return err
 	}
 	if err := e.writeLeaves(ctx, s.as, a.Name); err != nil {
@@ -657,13 +675,34 @@ func (e *Env) refresh(ctx context.Context, s *signer, a authstore.Agent) error {
 	return nil
 }
 
+// startOf returns the start of a permission that signs d again at now: at
+// once, but never before d itself starts.
+func startOf(d authstore.Delegation, now time.Time) time.Time {
+	if start := unixTime(d.NotBefore); start.After(now) {
+		return start
+	}
+	return now
+}
+
 // checkNewPermissions runs CheckLink on delegations just signed (MD2):
 // each must be VALID, and fresh with the status signed after them, or
 // nothing is released.
 func checkNewPermissions(s *signer, objs []ownerkey.Signed, status ownerkey.Signed, now time.Time) error {
+	return checkSigned(objs, status, heldEnvelopes(s.snap, s.owner.Issuer()), now)
+}
+
+// checkSigned is checkNewPermissions with the key events events. A
+// delegation that starts later must fail for that reason only.
+func checkSigned(objs []ownerkey.Signed, status ownerkey.Signed, events [][]byte, now time.Time) error {
 	for _, o := range objs {
-		res, err := verifier.CheckLink(o.Bytes, [][]byte{status.Bytes}, heldEnvelopes(s.snap, s.owner.Issuer()),
-			ownerkey.Timestamp(now))
+		if o.Kind != authstore.LogDelegation {
+			continue
+		}
+		res, err := verifier.CheckLink(o.Bytes, [][]byte{status.Bytes}, events, ownerkey.Timestamp(now))
+		if at, _ := authstore.UnixTime(o.Delegation.NotBefore); err == nil && at > now.Unix() &&
+			deref(res.Error) == "E_AUTHORITY_NOT_YET_VALID" {
+			continue
+		}
 		if err != nil || res.Verdict != verifier.Valid || res.DelegationRevocation == nil || *res.DelegationRevocation != "fresh" {
 			return fmt.Errorf("internal error: the new permission does not check (%s %s); nothing was released",
 				res.Verdict, deref(res.Error))

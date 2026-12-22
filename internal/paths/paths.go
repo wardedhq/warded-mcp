@@ -2,7 +2,9 @@
 package paths
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,26 +100,46 @@ func onDiskCase(p string) string {
 		if part == "" {
 			continue
 		}
-		name := part
-		if entries, err := os.ReadDir(cur); err == nil {
-			var folded []string
-			exact := false
-			for _, e := range entries {
-				if e.Name() == part {
-					exact = true
-					break
-				}
-				if strings.EqualFold(e.Name(), part) {
-					folded = append(folded, e.Name())
-				}
-			}
-			if !exact && len(folded) == 1 {
-				name = folded[0]
-			}
-		}
-		cur = filepath.Join(cur, name)
+		cur = filepath.Join(cur, storedName(cur, part))
 	}
 	return cur
+}
+
+// storedName returns the name under which the directory dir stores part:
+// part itself when an entry has exactly this name, else the only entry that
+// differs in letter case alone, else part. It reads the names in the order
+// the system lists them and stops at the exact one: dir can be a shared
+// directory with tens of thousands of entries ($TMPDIR), and every command
+// resolves its data directory several times.
+func storedName(dir, part string) string {
+	d, err := os.Open(dir)
+	if err != nil {
+		return part
+	}
+	defer func() { _ = d.Close() }()
+	folded, n := "", 0
+	for {
+		names, err := d.Readdirnames(256)
+		for _, name := range names {
+			if name == part {
+				return part
+			}
+			if strings.EqualFold(name, part) {
+				folded = name
+				n++
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return part
+		}
+	}
+	if n == 1 {
+		return folded
+	}
+	return part
 }
 
 // Config is the non-sensitive TOML settings file.

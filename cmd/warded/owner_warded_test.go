@@ -25,7 +25,6 @@ import (
 	"github.com/wardedhq/warded-mcp/internal/confirm"
 	"github.com/wardedhq/warded-mcp/internal/keystore"
 	"github.com/wardedhq/warded-mcp/internal/ownerkey"
-	"github.com/wardedhq/warded-mcp/internal/ownerkey/recovery"
 	"github.com/wardedhq/warded-mcp/internal/profile"
 	"github.com/wardedhq/warded/protocol/canonical"
 	"github.com/wardedhq/warded/protocol/keylog"
@@ -268,11 +267,7 @@ func TestWardedOwnerHardRotation(t *testing.T) {
 	secrets := []secretForms{formsOf(it.Seed, ""), formsOf(h.ownerItem().Seed, "")}
 	for _, codes := range hu.shown {
 		for _, c := range codes {
-			s, err := recovery.Parse(c)
-			if err != nil {
-				t.Fatal(err)
-			}
-			secrets = append(secrets, formsOf(s.Seed(), c))
+			secrets = append(secrets, formsOfCode(t, c))
 		}
 	}
 	all := h.everything()

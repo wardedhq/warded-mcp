@@ -271,3 +271,32 @@ func TestPick(t *testing.T) {
 		t.Error("picked a permission from no leaves")
 	}
 }
+
+// planting is a credential item that another program creates between the
+// check that there is none and the write of the new key.
+type planting struct {
+	keystore.SecretStore
+	planted []byte
+}
+
+func (p planting) Load() ([]byte, error) {
+	b, err := p.SecretStore.Load()
+	if errors.Is(err, keystore.ErrNotFound) {
+		if err := p.Create(p.planted); err != nil {
+			return nil, err
+		}
+	}
+	return b, err
+}
+
+// A new agent key never goes into an item that another program made: it
+// would keep the access list that program chose.
+func TestCreateIntoAPlantedItem(t *testing.T) {
+	ss := keystore.NewMemorySecret()
+	if _, err := Create(planting{ss, []byte("planted")}, "assistant", "did:key:zOwner", "did:key:zG", fill(1)); !errors.Is(err, ErrExists) {
+		t.Fatalf("Create = %v", err)
+	}
+	if b, err := ss.Load(); err != nil || string(b) != "planted" {
+		t.Fatalf("the item holds %d bytes (%v)", len(b), err)
+	}
+}

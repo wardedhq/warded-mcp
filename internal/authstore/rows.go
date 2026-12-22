@@ -38,6 +38,15 @@ const (
 	// owner, from that record to the commit of the move: a move
 	// interrupted between the two is finished from it.
 	SettingPendingMigration = "pending_migration"
+	// SettingRecoverMode holds the owner mode that an `owner recover` found
+	// when it prepared its rotation, if it was not OwnerModeWarded: it is
+	// put back when the rotation is discarded, since no key is here then.
+	// The commit deletes it.
+	SettingRecoverMode = "recover_mode"
+	// SettingPendingRevocation names the status, signed by the previous
+	// owner in the commit of `owner migrate --revoke-old`, that was not
+	// written to its file yet: the next owner command writes it.
+	SettingPendingRevocation = "pending_revocation"
 )
 
 // Owner modes.

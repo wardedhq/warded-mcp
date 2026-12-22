@@ -650,9 +650,11 @@ func TestPlantedKeyItems(t *testing.T) {
 
 // secretForms is a recovery code, or a key seed, in the forms a program
 // could write it: the code with and without its dashes, the 32 bytes as they
-// are, in hexadecimal and in base64, alone or inside something longer.
+// are, in hexadecimal and in base64, alone or inside something longer. Of a
+// code, formsOfCode adds the 16 bytes it encodes.
 type secretForms struct {
 	raw  []byte
+	more []byte   // of a code: its own bytes
 	text []string // compared without case
 }
 
@@ -674,9 +676,23 @@ func formsOf(seed []byte, code string) secretForms {
 	return f
 }
 
+// formsOfCode is formsOf of a recovery code: its text, the seed derived from
+// it, and its own 16 bytes, from which anyone derives that seed.
+func formsOfCode(t *testing.T, code string) secretForms {
+	t.Helper()
+	s, err := recovery.Parse(code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, own := formsOf(s.Seed(), code), formsOf(s[:], "")
+	f.more, f.text = own.raw, append(f.text, own.text...)
+	return f
+}
+
 func (f secretForms) in(data []byte) bool {
 	up := strings.ToUpper(string(data))
-	return bytes.Contains(data, f.raw) || slices.ContainsFunc(f.text, func(s string) bool { return strings.Contains(up, s) })
+	return bytes.Contains(data, f.raw) || len(f.more) > 0 && bytes.Contains(data, f.more) ||
+		slices.ContainsFunc(f.text, func(s string) bool { return strings.Contains(up, s) })
 }
 
 // everything returns all that this install wrote: its files, and every
@@ -770,11 +786,7 @@ func TestNoSecretLeavesTheDialogs(t *testing.T) {
 		texts[fmt.Sprintf("the output of command %d", n)] = []byte(out)
 		for state, codes := range hu.shown {
 			for i, c := range codes {
-				s, err := recovery.Parse(c)
-				if err != nil {
-					t.Fatal(err)
-				}
-				secrets[fmt.Sprintf("code %d of state %d (%s)", i+1, state, c)] = formsOf(s.Seed(), c)
+				secrets[fmt.Sprintf("code %d of state %d (%s)", i+1, state, c)] = formsOfCode(t, c)
 			}
 		}
 		for _, a := range []string{h.ownerAccount(), h.nextAccount()} {
@@ -866,9 +878,10 @@ func TestNoSecretLeavesTheDialogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range append(formsOf(s.Seed(), code).text, code, string(s.Seed()), strings.ToLower(code),
-		base64.StdEncoding.EncodeToString(append([]byte("k="), s.Seed()...))) {
-		if !formsOf(s.Seed(), code).in([]byte("x" + f + "y")) {
+	for _, f := range append(formsOfCode(t, code).text, code, string(s.Seed()), strings.ToLower(code),
+		base64.StdEncoding.EncodeToString(append([]byte("k="), s.Seed()...)), string(s[:]), hex.EncodeToString(s[:]),
+		base64.StdEncoding.EncodeToString(append([]byte("k="), s[:]...))) {
+		if !formsOfCode(t, code).in([]byte("x" + f + "y")) {
 			t.Fatalf("the scan does not see %q", f)
 		}
 	}
@@ -882,7 +895,7 @@ func TestNoSecretLeavesTheDialogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := as.Update(ctx, "planted "+code, func(tx *authstore.Tx) error { return tx.PutSetting("planted", s.Seed()) }); err != nil {
+	if err := as.Update(ctx, "planted "+code, func(tx *authstore.Tx) error { return tx.PutSetting("planted", s[:]) }); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.st.PutSetting(ctx, "planted", []byte(strings.ReplaceAll(code, "-", ""))); err != nil {
@@ -894,7 +907,7 @@ func TestNoSecretLeavesTheDialogs(t *testing.T) {
 	}
 	var found []string
 	for where, data := range h.everything() {
-		if formsOf(s.Seed(), code).in(data) {
+		if formsOfCode(t, code).in(data) {
 			found = append(found, where)
 		}
 	}

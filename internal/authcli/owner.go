@@ -37,6 +37,30 @@ type signer struct {
 	owner *ownerkey.Owner
 }
 
+// errChanged: a command that does not take the owner lock (`agent revoke`
+// disables the agent at once) changed the permissions while this one waited
+// for an answer.
+var errChanged = fmt.Errorf("the permissions or the agents changed while this command waited for you: %w", ownerkey.ErrRaced)
+
+// unchanged refuses, in the transaction that records what s signed, when
+// the authority data is not what it was signed from: a permission revoked
+// while a dialog was open would be listed as active, or an agent revoked
+// meanwhile would get new ones.
+func (s *signer) unchanged(tx *authstore.Tx) error {
+	if tx.Before.Seq != s.snap.Seq {
+		return errChanged
+	}
+	return nil
+}
+
+// unchangedFor is unchanged for a command that signs for the agent name.
+func (s *signer) unchangedFor(tx *authstore.Tx, name string) error {
+	if a, ok := tx.Before.Agent(name); !ok || a.Status != authstore.AgentEnabled {
+		return errChanged
+	}
+	return s.unchanged(tx)
+}
+
 // openSigner loads the owner key of a local-key install and checks it
 // against the database's signing log (moving the keychain head forward
 // after a crash). It refuses when the database is behind.
@@ -225,8 +249,20 @@ func (e *Env) OwnerInit(ctx context.Context, args []string) error {
 func (e *Env) pinDID(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot, did, g string) error {
 	old := snap.Owner()
 	if old == did {
+		// Its key can be missing here for good (a recovery that was
+		// abandoned, a lost keychain) while it is held elsewhere.
+		it, err := ownerkey.OpenItem(e.ownerSecret())
+		if snap.OwnerMode() == authstore.OwnerModeWarded &&
+			(errors.Is(err, ownerkey.ErrNoOwner) || err == nil && it.IdentityDID() != did) {
+			return e.pinHeldElsewhere(ctx, as, did)
+		}
 		e.printf("%s is already the owner of this gateway.\n", did)
 		return nil
+	}
+	if snap.OwnerMode() == authstore.OwnerModeWarded {
+		if err := e.keepKeyEvents(snap); err != nil {
+			return err
+		}
 	}
 	body := fmt.Sprintf("Pin %s as the owner of this gateway? Permissions signed by that identity will be accepted here.", did)
 	if old != "" {
@@ -256,6 +292,52 @@ func (e *Env) pinDID(ctx context.Context, as *authstore.Store, snap *authstore.S
 	}
 	if old != "" {
 		e.println("Existing agents need new permissions from the new owner.")
+	}
+	return nil
+}
+
+// pinHeldElsewhere makes the did:warded owner did, whose key is not in this
+// keychain, an external owner. Its permissions stay.
+func (e *Env) pinHeldElsewhere(ctx context.Context, as *authstore.Store, did string) error {
+	body := fmt.Sprintf("Use %s, your owner, as an identity whose key is held elsewhere? This computer has no key for it. "+
+		"The permissions it signed keep counting here; new ones are signed with your own tool.", did)
+	if err := e.Approve(ctx, "warded: pin an owner?", body); err != nil {
+		return err
+	}
+	err := as.Update(ctx, "owner pinned (external)", func(tx *authstore.Tx) error {
+		if _, ok := tx.Before.PendingRotation(); ok || tx.Before.Owner() != did {
+			return errors.New("the owner changed during the command; nothing was changed")
+		}
+		return tx.PutSetting(authstore.SettingOwnerMode, []byte(authstore.OwnerModeDID))
+	})
+	if err != nil {
+		return explainTamper(err)
+	}
+	e.printf("%s is now an external owner of this gateway. Permissions are signed with your own tool and added with "+
+		"`warded agent enroll NAME FILE`; its key events, with `warded owner kel import FILE`.\n", did)
+	return nil
+}
+
+// keepKeyEvents makes sure that owner-kel.json holds the key events of the
+// owner held here, before another owner replaces it: no command rewrites the
+// file for an earlier owner, whose key and recovery codes are of no use
+// without its last event.
+func (e *Env) keepKeyEvents(snap *authstore.Snapshot) error {
+	x := snap.Owner()
+	if !KELFileLacks(e.DataDir, x, heldEnvelopes(snap, x)) {
+		return nil
+	}
+	k, err := ownerkey.HeldKEL(snap, x)
+	if err == nil {
+		err = e.checkKELFile(k)
+	}
+	if err == nil {
+		err = e.repairKEL(k)
+	}
+	if err != nil {
+		return fmt.Errorf("only this computer's database holds the latest key events of %s, and %s could not be written "+
+			"(%w). Without them, neither its key nor its recovery codes can be used again; nothing was changed", x,
+			KELPath(e.DataDir), err)
 	}
 	return nil
 }
@@ -453,7 +535,7 @@ func (e *Env) OwnerRenew(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := e.commit(ctx, s, "owner renew", []ownerkey.Signed{signed}, nil); err != nil {
+	if err := e.commit(ctx, s, "owner renew", []ownerkey.Signed{signed}, s.unchanged); err != nil {
 		return err
 	}
 	if len(st.Revoked) > 0 {
@@ -644,6 +726,37 @@ func (k *kelImport) put(tx *authstore.Tx) error {
 	}
 	for _, r := range k.add {
 		if err := tx.PutKeyEvent(r); err != nil {
+			return err
+		}
+	}
+	// A revocation is for good here, even if these events declare
+	// compromised the key that signed the status.
+	judge := newKeyJudge(tx.Before)
+	for _, s := range tx.Before.Statuses {
+		if s.Issuer != k.owner || judge.code(authstore.LogStatus, s.Bytes) != "" {
+			continue
+		}
+		if err := putRevokedBy(tx, k.owner, s.Bytes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// putRevokedBy records as revoked the delegations of owner held here that
+// the status revokes. Call it only with a status that counts.
+func putRevokedBy(tx *authstore.Tx, owner string, status []byte) error {
+	st, ok := ownerkey.ParseStatement(authstore.LogStatus, status)
+	if !ok || !st.Verify() {
+		return nil
+	}
+	for _, id := range st.Revoked {
+		d, held := tx.Before.Delegation(id)
+		if !held || d.Issuer != owner || tx.Before.IsRevoked(id) {
+			continue
+		}
+		at, _ := authstore.UnixTime(strMember(st.Payload, "issued_at"))
+		if err := tx.PutRevoked(authstore.Revoked{ID: id, NotAfter: d.NotAfter, RevokedAt: at}); err != nil {
 			return err
 		}
 	}

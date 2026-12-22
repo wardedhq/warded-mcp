@@ -315,7 +315,9 @@ Cases:
 - **Migration.** `warded owner migrate` claims no succession between the
   identities: grants of the old owner are refused here (`E_REQ_OWNER`)
   and stay valid elsewhere unless `--revoke-old` revokes them; consents of
-  the old owner lapse within 7 days. Grants whose key was declared
+  the old owner lapse within 7 days, or are revoked with the grants by
+  `--revoke-old`, which makes the agreements accepted through them INVALID
+  for whoever gets the status. Grants whose key was declared
   compromised are not signed again, and those signed on a branch of a fork
   only after the dialog listed each of them. Counterparties must be told out
   of band; agreements that name the old owner do not move.
@@ -447,9 +449,11 @@ With per-agent permissions:
   `owner-key-next` (for a `did:warded` owner held here, the next key while
   a rotation is in progress) and `agent-key:NAME` (one per agent). Outside
   the default data directory their names carry a hash of the directory. A
-  new owner key is always stored in an item that warded creates, never in
+  new owner or agent key is always stored in an item that warded creates, never in
   one that is already there, whose access control list another program may
-  have chosen.
+  have chosen. A command that updates the owner item first checks that it is
+  the one it read; a program that replaces it between that check and the
+  write is not detected.
   Each item holds at most 1900 bytes on every platform, which bounds the
   owner's unexpired permissions to 90 at a time (89 for a `did:warded`
   owner, whose item also names the identity; a command that would exceed

@@ -3,6 +3,7 @@
 package authcli
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -449,7 +450,17 @@ func (e *Env) AgreementList(ctx context.Context, args []string) error {
 }
 
 // consentOf describes the consent of actor to a held agreement version.
+// Several can be held (a new one replaces one that stopped counting): the
+// one described is one that counts, else one that is not revoked, else a
+// revoked one; among those, the newest, as in gate.AgreementBundle.
 func (e *Env) consentOf(snap *authstore.Snapshot, versionID, actor string, now int64) string {
+	type held struct {
+		rank     int // 0 counts, 1 does not, 2 revoked
+		signedAt int64
+		id, text string
+	}
+	judge, revoked := newKeyJudge(snap), revokedIDs(snap)
+	var best *held
 	for _, c := range snap.Consents {
 		if c.VersionID != versionID {
 			continue
@@ -458,29 +469,49 @@ func (e *Env) consentOf(snap *authstore.Snapshot, versionID, actor string, now i
 		if !ok || strMember(p, "participant") != actor {
 			continue
 		}
-		via := strMember(p, "authority")
-		if via == "" {
-			return "consented"
+		h := held{id: c.ID}
+		h.signedAt, _ = authstore.UnixTime(strMember(p, "signed_at"))
+		h.rank, h.text = e.consentText(snap, c, strMember(p, "authority"), judge, revoked, now)
+		if best == nil || cmp.Or(cmp.Compare(h.rank, best.rank), cmp.Compare(best.signedAt, h.signedAt),
+			cmp.Compare(best.id, h.id)) < 0 {
+			best = &h
 		}
-		chain, err := gate.ConsentChain(snap, c)
-		if err != nil || len(chain) == 0 {
-			return "consented through a delegation not held here"
-		}
-		leaf := chain[0]
-		who := shortDID(leaf.Audience)
-		if a, ok := snap.AgentByDID(leaf.Audience); ok {
-			who = "agent " + a.Name
-		}
-		if revokedIDs(snap)[leaf.ID] {
-			return "consent by " + who + ": revoked"
-		}
-		end := e.ends(unixTime(leaf.NotAfter))
-		if leaf.NotAfter < now {
-			end = "ended " + e.clock(unixTime(leaf.NotAfter))
-		}
-		return "consent by " + who + ", " + end
 	}
-	return "no consent held"
+	if best == nil {
+		return "no consent held"
+	}
+	return best.text
+}
+
+// consentText describes the consent c, made through the delegation via, for
+// consentOf.
+func (e *Env) consentText(snap *authstore.Snapshot, c authstore.Consent, via string, judge keyJudge, revoked map[string]bool,
+	now int64) (rank int, text string) {
+	if via == "" {
+		return 0, "consented"
+	}
+	chain, err := gate.ConsentChain(snap, c)
+	if err != nil || len(chain) == 0 {
+		return 0, "consented through a delegation not held here"
+	}
+	leaf := chain[0]
+	who := shortDID(leaf.Audience)
+	if a, ok := snap.AgentByDID(leaf.Audience); ok {
+		who = "agent " + a.Name
+	}
+	if revoked[leaf.ID] {
+		return 2, "consent by " + who + ": revoked"
+	}
+	if leaf.Issuer == judge.x {
+		if code := judge.code(authstore.LogDelegation, leaf.Bytes); code != "" {
+			return 1, "consent by " + who + ": DOES NOT COUNT ANY MORE: " + notCounting(code, 1)
+		}
+	}
+	end := e.ends(unixTime(leaf.NotAfter))
+	if leaf.NotAfter < now {
+		return 1, "consent by " + who + ", ended " + e.clock(unixTime(leaf.NotAfter))
+	}
+	return 0, "consent by " + who + ", " + end
 }
 
 // AgreementRemove runs `warded agreement remove A`.
@@ -563,6 +594,12 @@ func (e *Env) AgreementBundleCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	// The bundle carries the owner's key events (W1).
+	snap, release, err := e.releasable(ctx, as, snap)
+	if err != nil {
+		return err
+	}
+	defer release()
 	h, err := findAgreement(snap, args[0])
 	if err != nil {
 		return err

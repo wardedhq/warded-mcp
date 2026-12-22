@@ -212,6 +212,9 @@ func (e *Env) AgentConsent(ctx context.Context, args []string) error {
 		return fmt.Errorf("internal error: the consent does not check (%s %s); nothing was released", res.Verdict, deref(res.Error))
 	}
 	err = e.commit(ctx, s, "agent consent: "+a.Name, []ownerkey.Signed{signed, status}, func(tx *authstore.Tx) error {
+		if err := s.unchangedFor(tx, a.Name); err != nil {
+			return err
+		}
 		for _, cr := range consents {
 			if err := tx.PutConsent(cr); err != nil {
 				return err

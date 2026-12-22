@@ -123,7 +123,12 @@ func Create(ss keystore.SecretStore, name, owner, gateway string, r io.Reader) (
 	if err != nil {
 		return nil, err
 	}
-	if err := ss.Store(b); err != nil {
+	// Create, not Store: an item put there meanwhile would keep its own
+	// access control list.
+	switch err := ss.Create(b); {
+	case errors.Is(err, keystore.ErrExists):
+		return nil, ErrExists
+	case err != nil:
 		return nil, fmt.Errorf("agentkey: save: %w", err)
 	}
 	return newAgent(name, it), nil

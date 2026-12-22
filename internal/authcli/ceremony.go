@@ -23,7 +23,6 @@ import (
 	"github.com/wardedhq/warded/protocol/authority"
 	"github.com/wardedhq/warded/protocol/canonical"
 	"github.com/wardedhq/warded/protocol/keylog"
-	"github.com/wardedhq/warded/protocol/verifier"
 )
 
 // The owner ceremonies of a did:warded owner held here (design §4.6,
@@ -275,7 +274,7 @@ func (e *Env) reuseWarded(ctx context.Context, as *authstore.Store, snap *authst
 	own := KELPath(e.DataDir)
 	sources := [][][]byte{heldEnvelopes(snap, x), envelopes(readKELFile(e.DataDir, x))}
 	from := own
-	if kelFile != "" || len(sources[1]) == 0 {
+	if kelFile != "" || len(sources[0]) == 0 && len(sources[1]) == 0 {
 		if kelFile != "" {
 			from = kelFile
 		}
@@ -797,7 +796,7 @@ func (e *Env) commitRotation(ctx context.Context, as *authstore.Store, x string,
 		if p, ok := tx.Before.PendingRotation(); !ok || !bytes.Equal(p, pb) {
 			return errors.New("the prepared rotation changed while it was signed; nothing was recorded")
 		}
-		return tx.DeleteSetting(authstore.SettingPendingRotation)
+		return dropPrepared(tx)
 	})
 	if err != nil {
 		return err
@@ -927,9 +926,11 @@ func (e *Env) abandonRotation(ctx context.Context, as *authstore.Store, snap *au
 	if err := e.ConfirmCode("To discard the prepared rotation"); err != nil {
 		return err
 	}
-	err := as.Update(ctx, "owner rotation abandoned "+id, func(tx *authstore.Tx) error {
-		return tx.DeleteSetting(authstore.SettingPendingRotation)
-	})
+	drop := dropRotation
+	if behind != nil {
+		drop = dropPrepared
+	}
+	err := as.Update(ctx, "owner rotation abandoned "+id, drop)
 	if err != nil {
 		return explainTamper(err)
 	}
@@ -941,6 +942,9 @@ func (e *Env) abandonRotation(ctx context.Context, as *authstore.Store, snap *au
 		e.printf("Note: the next owner key could not be deleted (%v); the next owner command does.\n", err)
 	}
 	e.println("Discarded the prepared rotation: the recovery codes it showed are void; your current codes still count.")
+	if _, ok := snap.Setting(authstore.SettingRecoverMode); ok {
+		e.printf("%s is an external owner again, as before the recovery.\n", snap.Owner())
+	}
 	return nil
 }
 
@@ -1155,6 +1159,11 @@ func (e *Env) OwnerRecover(ctx context.Context, args []string) error {
 		return err
 	}
 	prep := func(tx *authstore.Tx) error {
+		if mode := tx.Before.OwnerMode(); tx.Before.Owner() != "" && mode != authstore.OwnerModeWarded {
+			if err := tx.PutSetting(authstore.SettingRecoverMode, []byte(mode)); err != nil {
+				return err
+			}
+		}
 		if err := pinRows(x, authstore.OwnerModeWarded, g)(tx); err != nil {
 			return err
 		}
@@ -1338,6 +1347,51 @@ func pendingMigration(snap *authstore.Snapshot) (migrationMarker, bool) {
 	return m, m.Head == hex.EncodeToString(head)
 }
 
+// pendingRevocation is the value of authstore.SettingPendingRevocation
+// (JSON): the status and the name of its file in the statuses folder.
+type pendingRevocation struct {
+	Status string `json:"status"`
+	File   string `json:"file"`
+}
+
+// releaseRevocation writes the revocation status of the owner that `owner
+// migrate --revoke-old` replaced, if it is not written yet, and says who
+// needs it. On a failure to write it, the next owner command tries again. It
+// returns the authority data as it left it.
+func (e *Env) releaseRevocation(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot) (*authstore.Snapshot, error) {
+	b, ok := snap.Setting(authstore.SettingPendingRevocation)
+	if !ok {
+		return snap, nil
+	}
+	var p pendingRevocation
+	_ = json.Unmarshal([]byte(b), &p)
+	i := slices.IndexFunc(snap.Statuses, func(s authstore.Status) bool { return s.ID == p.Status })
+	if i >= 0 { // else everything it revokes ended long ago (PruneExpired)
+		dir := filepath.Join(filepath.Dir(e.DataDir), "statuses")
+		path := filepath.Join(dir, filepath.Base(p.File))
+		err := os.MkdirAll(dir, 0o700)
+		if err == nil {
+			err = writeFileAtomic(path, snap.Statuses[i].Bytes)
+		}
+		if err != nil {
+			e.printf("The revocation status of the old owner could not be written (%v). It is stored here: the next owner "+
+				"command writes it.\n", err)
+			return snap, nil
+		}
+		e.printf("Revocation status of the old owner: %s; give it to everyone who holds its permissions.\n", path)
+	}
+	err := as.Update(ctx, "revocation status of the old owner written", func(tx *authstore.Tx) error {
+		return tx.DeleteSetting(authstore.SettingPendingRevocation)
+	})
+	if err != nil {
+		return nil, explainTamper(err)
+	}
+	if snap, err = as.Snapshot(ctx); err != nil {
+		return nil, explainTamper(err)
+	}
+	return snap, nil
+}
+
 // interruptedMigration says what to do about an interrupted `owner migrate
 // --revoke-old`, "" when there is none.
 func interruptedMigration(snap *authstore.Snapshot) string {
@@ -1358,7 +1412,11 @@ func (e *Env) moveLine(d authstore.Delegation) string {
 		res = p.Resources
 	}
 	p := perm{Row: d, Resources: res}
-	return fmt.Sprintf("%s: %s, %s", d.Agent, e.summary([]perm{p}), e.until(p.end()))
+	from := ""
+	if start := unixTime(d.NotBefore); start.After(e.now()) {
+		from = "from " + e.clock(start) + " "
+	}
+	return fmt.Sprintf("%s: %s, %s%s", d.Agent, e.summary([]perm{p}), from, e.until(p.end()))
 }
 
 // OwnerMigrate runs `warded owner migrate`: it moves this gateway's state
@@ -1472,6 +1530,16 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 		}
 		slices.Sort(revokeIDs)
 	}
+	// With --revoke-old, the permissions bound to agreements and the consent
+	// delegations are revoked too (MG5), and the agreements accepted through
+	// the latter with them.
+	isRevoked := func(d authstore.Delegation) bool { return slices.Contains(revokeIDs, d.ID) }
+	boundStay, consentsStay := slices.DeleteFunc(slices.Clone(bound), isRevoked), slices.DeleteFunc(slices.Clone(consents), isRevoked)
+	boundGone, consentsGone := len(bound)-len(boundStay), len(consents)-len(consentsStay)
+	lost, err := e.consentsThrough(snap, revokeIDs)
+	if err != nil {
+		return err
+	}
 	if err := e.secretsAvailable(); err != nil {
 		return err
 	}
@@ -1480,14 +1548,26 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 		"- %s in force are signed again by the new identity, with the same chats, actions and end;\n"+
 		"- %s bound to an agreement stay signed by the old owner: they stop counting here, as the agreement names it;\n"+
 		"- %s stay: they lapse at most 7 days after their last renewal, as the old owner can no longer renew them;\n"+
-		"- agreements that name the old owner are unchanged;\n"+
+		"- agreements that name the old owner are unchanged%s;\n"+
 		"- the old owner key will be deleted from this computer.", old,
-		plural(len(reissue), "permission", "permissions"), plural(len(bound), "permission", "permissions"),
-		plural(len(consents), "consent delegation", "consent delegations"))
+		plural(len(reissue), "permission", "permissions"), plural(len(boundStay), "permission", "permissions"),
+		plural(len(consentsStay), "consent delegation", "consent delegations"),
+		map[bool]string{true: ", except those listed below"}[len(lost) > 0])
 	switch {
 	case o.revokeOld && canSign:
 		body += fmt.Sprintf("\n- the old owner signs a status revoking every permission it issued that has not ended (%d).",
 			len(revokeIDs))
+		if boundGone+consentsGone > 0 {
+			body += fmt.Sprintf(" That includes %s bound to an agreement and %s: they do not stay.",
+				plural(boundGone, "permission", "permissions"), plural(consentsGone, "consent delegation", "consent delegations"))
+		}
+		if len(lost) > 0 {
+			body += "\n\nWARNING: these agreements, which an agent accepted for you, become INVALID (E_REVOKED), for the past " +
+				"too, for anyone who gets that status:"
+			for _, a := range lost {
+				body += fmt.Sprintf("\n  %s with %s", a.h.title(), a.with)
+			}
+		}
 	case o.revokeOld:
 		body += "\n- the old owner's key is not current any more: no revocation can be signed with it."
 	}
@@ -1535,6 +1615,12 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 	if ready.Seq != snap.Seq {
 		return errCeremonyRaced
 	}
+	// What is signed is dated now, not before the dialogs: a status is only
+	// fresh for max_age. What ended meanwhile is not signed again.
+	now = e.now()
+	inForce := len(reissue)
+	reissue = slices.DeleteFunc(reissue, func(d authstore.Delegation) bool { return d.NotAfter <= now.Unix() })
+	ended := inForce - len(reissue)
 	oldItem := oldOwner.Item()
 	candItem, err := ownerkey.NewItemV2(y, st.Seed, oldItem.LogHead, oldItem.LogLen, nil) // MG7
 	if err != nil {
@@ -1548,7 +1634,7 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		nd, err := ownerkey.Reissue(d.Bytes, y, nn, ownerkey.Timestamp(now))
+		nd, err := ownerkey.Reissue(d.Bytes, y, nn, ownerkey.Timestamp(startOf(d, now)))
 		if err != nil {
 			return codesVoid(fmt.Errorf("permission %s cannot be signed again: %w; nothing was changed", shortID(d.ID), err))
 		}
@@ -1564,15 +1650,8 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 		return err
 	}
 	objs = append(objs, renewal)
-	for _, s := range objs {
-		if s.Kind != authstore.LogDelegation {
-			continue
-		}
-		res, err := verifier.CheckLink(s.Bytes, [][]byte{renewal.Bytes}, [][]byte{inception.Bytes}, ownerkey.Timestamp(now))
-		if err != nil || res.Verdict != verifier.Valid || res.DelegationRevocation == nil || *res.DelegationRevocation != "fresh" {
-			return codesVoid(fmt.Errorf("internal error: a permission signed again does not check (%s %s); nothing was "+
-				"released", res.Verdict, deref(res.Error)))
-		}
+	if err := checkSigned(objs, renewal, [][]byte{inception.Bytes}, now); err != nil {
+		return codesVoid(err)
 	}
 	if err := ownerkey.WriteItem(e.nextSecret(), candItem); err != nil {
 		return codesVoid(fmt.Errorf("save the new owner key: %w; nothing was changed", err))
@@ -1656,6 +1735,16 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 				return err
 			}
 		}
+		if len(revokeIDs) > 0 {
+			rb, err := json.Marshal(pendingRevocation{Status: revocation.ID,
+				File: "revocation-old-owner-" + now.Format("20060102T150405Z") + ".json"})
+			if err != nil {
+				return err
+			}
+			if err := tx.PutSetting(authstore.SettingPendingRevocation, rb); err != nil {
+				return err
+			}
+		}
 		return pinRows(y, authstore.OwnerModeWarded, g)(tx)
 	})
 	if err != nil {
@@ -1663,6 +1752,17 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 	}
 	if err := e.fault("migrate:committed"); err != nil {
 		return err
+	}
+	// Nothing else gives the revocation out: an interruption after this
+	// point must not lose it (W1 writes it after one before).
+	if len(revokeIDs) > 0 {
+		snap, err := as.Snapshot(ctx)
+		if err != nil {
+			return explainTamper(err)
+		}
+		if _, err := e.releaseRevocation(ctx, as, snap); err != nil {
+			return err
+		}
 	}
 	// The leaves files come from the database, which holds the re-issued
 	// grants now: they are rewritten before the keychain is updated, so
@@ -1696,25 +1796,23 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 			e.printf("  %s\n", e.moveLine(d))
 		}
 	}
-	if len(bound) > 0 {
+	if ended > 0 {
+		e.printf("Not moved: %s that ended while the dialogs were open.\n", plural(ended, "permission", "permissions"))
+	}
+	if len(boundStay) > 0 {
 		e.printf("Stay signed by the old owner and stop counting here: %s bound to agreements (make the agreements "+
-			"again with the new owner).\n", plural(len(bound), "permission", "permissions"))
+			"again with the new owner).\n", plural(len(boundStay), "permission", "permissions"))
 	}
-	if len(consents) > 0 {
-		e.printf("Stay: %s, which lapse within 7 days.\n", plural(len(consents), "consent delegation", "consent delegations"))
+	if len(consentsStay) > 0 {
+		e.printf("Stay: %s, which lapse within 7 days.\n", plural(len(consentsStay), "consent delegation", "consent delegations"))
 	}
-	if len(revokeIDs) > 0 {
-		dir := filepath.Join(filepath.Dir(e.DataDir), "statuses")
-		path := filepath.Join(dir, "revocation-old-owner-"+now.Format("20060102T150405Z")+".json")
-		err := os.MkdirAll(dir, 0o700)
-		if err == nil {
-			err = writeNew(path, revocation.Bytes)
-		}
-		if err != nil {
-			e.printf("The revocation status could not be written (%v). It is stored here; `warded owner log export` copies it.\n", err)
-		} else {
-			e.printf("Revocation status of the old owner: %s; give it to everyone who holds its permissions.\n", path)
-		}
+	if boundGone+consentsGone > 0 {
+		e.printf("Revoked and not signed again: %s bound to agreements, %s.\n", plural(boundGone, "permission", "permissions"),
+			plural(consentsGone, "consent delegation", "consent delegations"))
+	}
+	for _, a := range lost {
+		e.printf("The agreement %s with %s is INVALID (E_REVOKED) for anyone who gets the revocation status: make it "+
+			"again with the new owner.\n", a.h.title(), a.with)
 	}
 	if fileErr != nil {
 		return e.kelNotWritten(fileErr)

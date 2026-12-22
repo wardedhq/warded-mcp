@@ -89,7 +89,18 @@ func heldEnvelopes(snap *authstore.Snapshot, x string) [][]byte {
 }
 
 // resolveCeremony is W1: it finishes or discards an owner ceremony that a
-// crash interrupted (design §4.6.2). C is "the candidate item exists" and
+// crash interrupted (resolveCandidate), then writes the revocation status
+// that an interrupted `owner migrate --revoke-old` left unwritten.
+func (e *Env) resolveCeremony(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot) (*authstore.Snapshot, error) {
+	snap, err := e.resolveCandidate(ctx, as, snap)
+	if err != nil {
+		return nil, err
+	}
+	return e.releaseRevocation(ctx, as, snap)
+}
+
+// resolveCandidate finishes or discards an owner ceremony that a crash
+// interrupted (design §4.6.2). C is "the candidate item exists" and
 // P "a rotation is prepared":
 //   - C and P: prepared, not committed; left for `owner rotate` (resume
 //     or --abandon); signing commands then refuse (W6);
@@ -104,7 +115,7 @@ func heldEnvelopes(snap *authstore.Snapshot, x string) [][]byte {
 // A database known to be older than the keychain or owner-kel.json proves
 // nothing in the last two cases: both are left, and the command says that
 // the database is behind.
-func (e *Env) resolveCeremony(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot) (*authstore.Snapshot, error) {
+func (e *Env) resolveCandidate(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot) (*authstore.Snapshot, error) {
 	next := e.nextSecret()
 	cand, cerr := ownerkey.OpenItem(next)
 	hasC := !errors.Is(cerr, ownerkey.ErrNoOwner)
@@ -126,9 +137,7 @@ func (e *Env) resolveCeremony(ctx context.Context, as *authstore.Store, snap *au
 		if ev, err := ownerkey.PayloadEvent(payload); err == nil {
 			id = ev.ID
 		}
-		err := as.Update(ctx, "owner rotation abandoned "+id+" (next key lost)", func(tx *authstore.Tx) error {
-			return tx.DeleteSetting(authstore.SettingPendingRotation)
-		})
+		err := as.Update(ctx, "owner rotation abandoned "+id+" (next key lost)", dropRotation)
 		if err != nil {
 			return nil, explainTamper(err)
 		}
@@ -139,7 +148,12 @@ func (e *Env) resolveCeremony(ctx context.Context, as *authstore.Store, snap *au
 		}
 		e.println("A prepared rotation of your owner identity was discarded: its next key was lost from your keychain " +
 			"before the rotation was recorded. Nothing was signed with it, and the recovery codes it showed are void; " +
-			"your current codes still count. Start again with `warded owner rotate`.")
+			"your current codes still count.")
+		if _, ok := snap.Setting(authstore.SettingRecoverMode); ok {
+			e.println("Your owner is external again: start again with `warded owner recover`.")
+		} else {
+			e.println("Start again with `warded owner rotate`.")
+		}
 		return as.Snapshot(ctx)
 	}
 	if err := deleteItem(next); err != nil {
@@ -148,6 +162,28 @@ func (e *Env) resolveCeremony(ctx context.Context, as *authstore.Store, snap *au
 	e.println("An interrupted owner ceremony that this database does not record was discarded, with the key it had made. " +
 		"The recovery codes it showed are void: destroy them. Your earlier codes, if any, still count.")
 	return snap, nil
+}
+
+// dropRotation discards the prepared rotation. If `owner recover` prepared
+// it for an owner whose key is held elsewhere, the owner is external again:
+// no key of it came to this computer.
+func dropRotation(tx *authstore.Tx) error {
+	if mode, ok := tx.Before.Setting(authstore.SettingRecoverMode); ok {
+		if err := tx.PutSetting(authstore.SettingOwnerMode, []byte(mode)); err != nil {
+			return err
+		}
+	}
+	return dropPrepared(tx)
+}
+
+// dropPrepared deletes what the preparation of a rotation stored.
+func dropPrepared(tx *authstore.Tx) error {
+	if _, ok := tx.Before.Setting(authstore.SettingRecoverMode); ok {
+		if err := tx.DeleteSetting(authstore.SettingRecoverMode); err != nil {
+			return err
+		}
+	}
+	return tx.DeleteSetting(authstore.SettingPendingRotation)
 }
 
 // committed reports whether the candidate item cand was committed: the
@@ -517,6 +553,30 @@ func readLogCopy(path, x string, k *ownerkey.KEL, local []authstore.LogEntry, sa
 	return out, nil
 }
 
+// releasable returns the authority data that a command writing key events
+// of the owner to a file reads, for an owner held here: as of the owner lock
+// (hold it until release), and after W1. A key event leaves this computer
+// only once its key is in the keychain, so an interrupted ceremony is
+// finished first, or nothing is written.
+func (e *Env) releasable(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot) (_ *authstore.Snapshot,
+	release func(), err error) {
+	if snap.OwnerMode() != authstore.OwnerModeWarded {
+		return snap, func() {}, nil
+	}
+	release, err = e.lockOwner()
+	if err != nil {
+		return nil, nil, err
+	}
+	if snap, _, err = e.snapshot(ctx, as); err == nil {
+		snap, err = e.resolveCeremony(ctx, as, snap)
+	}
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return snap, release, nil
+}
+
 // OwnerKELExport runs `warded owner kel export --out FILE`.
 func (e *Env) OwnerKELExport(ctx context.Context, args []string) error {
 	if len(args) != 2 || args[0] != "--out" || args[1] == "" {
@@ -530,21 +590,11 @@ func (e *Env) OwnerKELExport(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if snap.OwnerMode() == authstore.OwnerModeWarded {
-		release, err := e.lockOwner()
-		if err != nil {
-			return err
-		}
-		defer release()
-		if snap, _, err = e.snapshot(ctx, as); err != nil { // as of the lock
-			return err
-		}
-		// W1: a key event leaves this computer only once its key is in the
-		// keychain, so an interrupted ceremony is finished first.
-		if snap, err = e.resolveCeremony(ctx, as, snap); err != nil {
-			return err
-		}
+	snap, release, err := e.releasable(ctx, as, snap)
+	if err != nil {
+		return err
 	}
+	defer release()
 	x := snap.Owner()
 	if mode := snap.OwnerMode(); x == "" || !strings.HasPrefix(x, "did:warded:") ||
 		mode != authstore.OwnerModeWarded && mode != authstore.OwnerModeDID {
@@ -647,6 +697,10 @@ func (e *Env) wardedWarnings(snap *authstore.Snapshot) []string {
 	}
 	x := snap.Owner()
 	var out []string
+	if _, ok := snap.Setting(authstore.SettingPendingRevocation); ok {
+		out = append(out, "the status by which your previous owner revoked its permissions was not written to a file yet: "+
+			"run `warded owner renew`, which writes it")
+	}
 	if _, ok := snap.PendingRotation(); ok {
 		out = append(out, "a rotation of your owner identity is prepared and not finished: run `warded owner rotate` "+
 			"to finish it, or `warded owner rotate --abandon`")

@@ -828,7 +828,11 @@ func OpenItem(ss keystore.SecretStore) (Item, error) {
 
 // Load returns the owner of an item, signing with it and saving its head
 // to ss.
-func Load(ss keystore.SecretStore, it Item) *Owner { return newOwner(ss, it) }
+func Load(ss keystore.SecretStore, it Item) *Owner {
+	b, _ := it.Encode() // on an error, save refuses
+	defer clear(b)
+	return newOwner(ss, it, b)
+}
 
 // WriteItem stores in ss an item that holds a new key: it deletes the item
 // that is there, if any, and creates another. Updating it in place would
@@ -865,7 +869,7 @@ func Promote(main, next keystore.SecretStore, it Item) (*Owner, error) {
 	if err := next.Delete(); err != nil && !errors.Is(err, keystore.ErrNotFound) {
 		return nil, fmt.Errorf("ownerkey: delete the candidate: %w", err)
 	}
-	return newOwner(main, it), nil
+	return Load(main, it), nil
 }
 
 // KeyOf returns the did:key of the op key of an item.

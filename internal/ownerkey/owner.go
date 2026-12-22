@@ -33,6 +33,10 @@ var (
 	ErrLogBehind = errors.New("ownerkey: this database's owner signing log is older than the one recorded in your keychain")
 	// ErrRaced means another command changed the signing log meanwhile.
 	ErrRaced = errors.New("ownerkey: another command changed the owner signing log meanwhile; nothing was signed, run the command again")
+	// ErrItemChanged means the keychain item is not the one this command
+	// loaded: another program replaced it, and may read what is written there.
+	ErrItemChanged = errors.New("ownerkey: another program replaced the owner identity in your keychain while this " +
+		"command ran; your key was not written there")
 )
 
 // FullError means issuing more permissions would exceed the capacity of
@@ -58,6 +62,7 @@ func (e *FullError) capacity() int {
 type Owner struct {
 	ss       keystore.SecretStore
 	item     Item
+	stored   [sha256.Size]byte // of the item bytes last read from or written to ss (save)
 	priv     ed25519.PrivateKey
 	keyDID   string // the did:key of the (op) key
 	issuer   string // the owner: keyDID, or the did:warded of a version 2 item
@@ -92,9 +97,10 @@ func (o *Owner) own(snap *authstore.Snapshot) []authstore.Revoked {
 	return out
 }
 
-func newOwner(ss keystore.SecretStore, it Item) *Owner {
+// newOwner returns the owner of the item it, whose bytes in ss are raw.
+func newOwner(ss keystore.SecretStore, it Item, raw []byte) *Owner {
 	priv := ed25519.NewKeyFromSeed(it.Seed)
-	o := &Owner{ss: ss, item: it, priv: priv, keyDID: identity.EncodeDIDKey(priv.Public().(ed25519.PublicKey))}
+	o := &Owner{ss: ss, item: it, stored: sha256.Sum256(raw), priv: priv, keyDID: identity.EncodeDIDKey(priv.Public().(ed25519.PublicKey))}
 	o.issuer = o.keyDID
 	if x := it.IdentityDID(); x != "" {
 		o.issuer = x
@@ -115,12 +121,13 @@ func Create(ss keystore.SecretStore, r io.Reader) (*Owner, error) {
 	if _, err := io.ReadFull(r, seed); err != nil {
 		return nil, fmt.Errorf("ownerkey: random: %w", err)
 	}
-	o := newOwner(ss, Item{Seed: seed, LogHead: bytes.Clone(authstore.ZeroHead)})
-	b, err := o.item.Encode()
+	it := Item{Seed: seed, LogHead: bytes.Clone(authstore.ZeroHead)}
+	b, err := it.Encode()
 	if err != nil {
 		return nil, err
 	}
 	defer clear(b)
+	o := newOwner(ss, it, b)
 	switch err := ss.Create(b); {
 	case errors.Is(err, keystore.ErrExists): // stored since Load
 		return nil, ErrExists
@@ -143,7 +150,7 @@ func Open(ss keystore.SecretStore) (*Owner, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newOwner(ss, it), nil
+	return newOwner(ss, it, raw), nil
 }
 
 // Forget deletes the owner identity from the keychain.
@@ -154,14 +161,35 @@ func Forget(ss keystore.SecretStore) error {
 	return nil
 }
 
+// save writes the item, which holds the seed. Store updates an item in
+// place and keeps its access control list, so it is only for the item this
+// owner was read from or saved to: another program may have replaced it
+// since (a dialog lasts minutes) by one that it can read. An item that is
+// gone is created again, never updated.
 func (o *Owner) save() error {
 	b, err := o.item.Encode()
 	if err != nil {
 		return err
 	}
-	if err := o.ss.Store(b); err != nil {
+	defer clear(b)
+	cur, err := o.ss.Load()
+	switch {
+	case errors.Is(err, keystore.ErrNotFound):
+		err = o.ss.Create(b)
+	case err != nil:
+	case sha256.Sum256(cur) != o.stored:
+		return ErrItemChanged
+	default:
+		err = o.ss.Store(b)
+	}
+	clear(cur)
+	if errors.Is(err, keystore.ErrExists) { // put there since Load
+		return ErrItemChanged
+	}
+	if err != nil {
 		return fmt.Errorf("ownerkey: save: %w", err)
 	}
+	o.stored = sha256.Sum256(b)
 	return nil
 }
 

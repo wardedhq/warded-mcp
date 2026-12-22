@@ -214,7 +214,10 @@ ones, then records the rotation. The kinds:
   them), so they keep working: the agents keep their permissions and their
   files are unchanged. Anything else signed by the old key, for example by
   someone who copied it, stops counting. A revoked permission is never
-  sealed.
+  sealed. The renewal status signed by the old key is replaced, not sealed:
+  a request bundle recorded before the rotation does not stay VALID for
+  someone who adds the new key events to it
+  ([EVIDENCE.md](EVIDENCE.md#what-a-record-establishes-and-what-it-does-not)).
 - `--soft`: a new key; the old one is retired but not declared
   compromised, so everything it signed keeps counting, and so would what
   a copy of it signs. Use it only when the old key cannot have been
@@ -243,14 +246,17 @@ blocks every other signature; `owner rotate` finishes it (with the same
 event), and `owner rotate --abandon` discards it.
 
 One command at a time uses the owner identity. While a ceremony waits in
-its dialogs, a grant, a consent, a renewal, another ceremony or
-`warded reset` stops at once and changes nothing (they share the lock file
-`<data dir>/owner.lock`). `agent revoke` is the exception: it disables the
-agent at once, and the next owner command signs the revocation. What a
+its dialogs, a grant, a consent, a renewal, `agent add`, another ceremony
+or `warded reset` stops at once and changes nothing (they share the lock
+file `<data dir>/owner.lock`). For a rotatable owner, `evidence export` and
+`agreement bundle` take that lock too: they write its key events to a file,
+which must not happen before an interrupted ceremony is finished.
+`agent revoke` is the exception: it disables the agent at once, and the next owner command signs the revocation. What a
 ceremony read before its dialogs is checked again after them: a permission
 revoked meanwhile is not sealed, and if the identity or its signing log
 changed, the ceremony stops before anything is prepared or signed, and the
-codes it showed are void.
+codes it showed are void. A grant, a consent or a renewal during which an
+agent was revoked records nothing either: run it again.
 
 After each ceremony warded writes the key events to
 `<data dir>/owner-kel.json`. Send that file, and `warded agreement bundle`
@@ -282,7 +288,9 @@ It is a hard rotation that declares the lost key compromised; with
 `rotate --compromised --log` does. A permission that the copy, or the
 keychain item it replaces, shows as revoked stays revoked. The permissions
 held here that stop counting are listed at the end, with the commands that
-sign them again. On a new computer, the permissions that the old one
+sign them again. If your owner was external here (`owner init --did DID`),
+discarding a prepared recovery (`owner rotate --abandon`) makes it external
+again. On a new computer, the permissions that the old one
 granted are not renewed: they stop counting for whoever has the new key
 events, sealed or not.
 
@@ -302,8 +310,12 @@ between the two identities: grants of the old owner presented here are
 refused (`E_REQ_OWNER`). Grants bound to an agreement stay with the old
 owner (make the agreements again), and consents lapse within 7 days. The
 old owner is not revoked unless you add `--revoke-old`, which signs a
-status revoking its grants (written to the `statuses` folder, for those
-who hold them). The old key is deleted from the keychain.
+status revoking everything it issued that has not ended (written to the
+`statuses` folder, for those who hold its permissions). That includes the
+grants bound to agreements and the consent delegations: an agreement that
+an agent accepted for you becomes INVALID (`E_REVOKED`), for the past too,
+for anyone who gets that status. The dialog names these agreements.
+The old key is deleted from the keychain.
 
 `--revoke-old` records the revocations before it signs anything. If it is
 interrupted after that, the agents can do nothing, and `warded status` and
@@ -599,8 +611,9 @@ refused calls: they all ran.
   then serves read-only, even after preview is turned off. Both fail
   closed.
 - `warded reset` deletes the database, the master key and the agents' keys.
-  It keeps the owner key, so that a later `owner init` (or `agent add`)
-  offers to reuse it and the permissions it revoked stay revoked.
+  It keeps the owner key, so that a later `owner init` (or `agent add`; for
+  a rotatable owner, `owner init --warded`) offers to reuse it and the
+  permissions it revoked stay revoked.
   `warded reset --forget-owner` deletes the owner key too.
 - For a [rotatable owner](#a-rotatable-owner), `warded reset` also keeps
   `owner-kel.json`; `owner init --warded` reuses the identity only if the
@@ -609,7 +622,11 @@ refused calls: they all ran.
   and not finished, while another command uses the owner identity, and when
   the database holds key events that `owner-kel.json` lacks: they would be
   lost, and the identity with them. `warded owner kel export --out FILE`
-  writes them to both files. When the database cannot be read, reset warns
+  writes them to both files. That holds too for a rotatable owner that you
+  replaced by an external one (`owner init --did DID --replace`, which
+  writes the file first): its key stays in the keychain, and
+  `owner init --warded --replace` makes it your owner again. When the
+  database cannot be read, reset warns
   that it cannot tell. `--forget-owner` deletes `owner-key`,
   `owner-key-next` and `owner-kel.json`: only the recovery codes and a copy
   of `owner-kel.json` can bring the identity back (`warded owner recover`).

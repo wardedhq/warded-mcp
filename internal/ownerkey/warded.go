@@ -100,6 +100,8 @@ type KELError struct {
 	Code   string // the protocol code, "" when the log is VALID but forked or terminal
 	Report keylog.IdentityReport
 	Source KELSource
+	// Pending: a rotation is prepared, and cannot be finished any more.
+	Pending bool
 }
 
 // KELSource says which key events a KELError is about.
@@ -113,6 +115,13 @@ const (
 	KELMerged
 	// KELGiven: those of a file, on an install that has no owner.
 	KELGiven
+	// KELKept: those of an identity kept in the keychain by a reset.
+	KELKept
+	// KELExternal: those of an owner whose key is held elsewhere.
+	KELExternal
+	// KELFileFork: those it holds together with owner-kel.json, which
+	// signing commands check: nothing is signed while the file is there.
+	KELFileFork
 )
 
 func (e *KELError) Error() string {
@@ -132,6 +141,19 @@ func (e *KELError) Error() string {
 		case KELGiven:
 			return two + ". Nothing was signed: this identity cannot be recovered any more. Create a new one (`warded " +
 				"owner init --warded`)"
+		case KELKept:
+			return two + ". Nothing was signed: the identity kept in your keychain cannot be used any more. Remove it (`warded " +
+				"reset --forget-owner`), then create a new one (`warded owner init --warded`)"
+		case KELExternal:
+			return two + ". Nothing was signed: this identity cannot be recovered any more. Make a new one the owner of this " +
+				"gateway (`warded owner init --warded --replace`)"
+		case KELFileFork:
+			return two + ". Nothing was signed: the owner-kel.json of this computer shows the other rotation. Move to a new " +
+				"identity (`warded owner migrate --from-warded`)"
+		}
+		if e.Pending {
+			return two + "; nothing can be signed with it any more, the prepared rotation included: discard it (`warded " +
+				"owner rotate --abandon`), then move to a new identity (`warded owner migrate --from-warded`)"
 		}
 		return two + "; nothing can be signed with it any more: move to a new identity (`warded owner migrate " +
 			"--from-warded`)"

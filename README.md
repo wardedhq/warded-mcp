@@ -287,7 +287,11 @@ Limits:
   `did:warded` owner whose key can be rotated, or recovered after it is
   lost or stolen, with recovery codes shown only in system dialogs;
   `warded owner migrate` moves a `did:key` owner to one. See
-  [A rotatable owner](docs/authority.md#a-rotatable-owner).
+  [A rotatable owner](docs/authority.md#a-rotatable-owner). If someone else
+  rotated the identity from an earlier state, nobody can tell which rotation
+  counts: once you approve keeping the evidence, warded signs nothing with it
+  any more, and you move to a new identity. See
+  [A forked identity](docs/authority.md#a-forked-identity).
 - **No downgrade.** The first per-agent command upgrades the database
   schema (to version 3). Older warded builds then refuse to open it, and
   turning the checks off again does not undo the upgrade. Builds without
@@ -368,7 +372,7 @@ Set `WARDED_HOME` to use another directory. Contents:
 - `statuses/`: revocation statuses written by `warded agent revoke`, to give
   to the people who hold the revoked permissions or agreements
 - `data/owner-kel.json`: with a `did:warded` owner held here, its key
-  events, rewritten after every rotation, to give to the people who hold
+  events, rewritten after every rotation (and when a fork is stored), to give to the people who hold
   its permissions (keep a copy of the latest one elsewhere: the identity
   cannot be recovered without them, and an older copy is refused)
 - `data/owner.lock`: with per-agent permissions, lets one command at a time

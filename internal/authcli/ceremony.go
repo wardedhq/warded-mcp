@@ -139,6 +139,8 @@ func (e *Env) ownerInitWarded(ctx context.Context, as *authstore.Store, snap *au
 	case old != "" && mode == authstore.OwnerModeKey:
 		return fmt.Errorf("this gateway's owner %s has its key on this computer: move it to a rotatable identity with "+
 			"`warded owner migrate`", old)
+	case old != "" && mode == authstore.OwnerModeWarded && blocked(snap) != nil:
+		return blocked(snap)
 	case old != "" && mode == authstore.OwnerModeWarded:
 		return fmt.Errorf("this gateway's owner %s is already a did:warded identity held here", old)
 	}
@@ -298,7 +300,11 @@ func (e *Env) reuseWarded(ctx context.Context, as *authstore.Store, snap *authst
 		return err
 	}
 	if err := k.Check(); err != nil { // U1, U2
-		return e.refuseKEL(k, err, old != x, from)
+		if k.Report.Fork != nil && old == x { // an external owner, whose key is kept here all the same
+			_, err := e.foundFork(ctx, as, snap, k)
+			return err
+		}
+		return e.refuseKEL(k, err, ownerkey.KELKept, from)
 	}
 	switch { // U3
 	case !it.EventIn(k):
@@ -365,15 +371,12 @@ func (e *Env) reuseWarded(ctx context.Context, as *authstore.Store, snap *authst
 
 // refuseKEL explains a merged key event log that no owner can sign under:
 // a fork is shown in full, with every branch.
-func (e *Env) refuseKEL(k *ownerkey.KEL, err error, noOwner bool, from string) error {
+func (e *Env) refuseKEL(k *ownerkey.KEL, err error, source ownerkey.KELSource, from string) error {
 	var ke *ownerkey.KELError
 	if !errors.As(err, &ke) {
 		return err
 	}
-	ke.Source = ownerkey.KELMerged
-	if noOwner {
-		ke.Source = ownerkey.KELGiven
-	}
+	ke.Source = source
 	if k.Result.Verdict != keylog.Valid {
 		for _, l := range kelReportLines(k) {
 			e.println(l)
@@ -493,6 +496,9 @@ func (e *Env) OwnerRotate(ctx context.Context, args []string) error {
 		return err
 	}
 	pb, pending := snap.PendingRotation()
+	if err := blocked(snap); err != nil && !o.abandon {
+		return err
+	}
 	switch {
 	case o.abandon && !pending:
 		return errors.New("no rotation is prepared: there is nothing to abandon")
@@ -504,7 +510,7 @@ func (e *Env) OwnerRotate(ctx context.Context, args []string) error {
 	case pending:
 		return e.finishRotation(ctx, as, snap, pb)
 	}
-	owner, k, err := e.wardedOwner(snap)
+	owner, k, err := e.signerFor(ctx, as, snap)
 	if err != nil {
 		return err
 	}
@@ -919,11 +925,15 @@ func (e *Env) abandonRotation(ctx context.Context, as *authstore.Store, snap *au
 		id = ev.ID
 	}
 	behind := e.databaseBehind(snap)
-	if behind != nil {
+	forked := blocked(snap) != nil
+	switch {
+	case behind != nil:
 		e.println("This database is older than what your keychain or " + KELFile + " records: the rotation it holds may " +
 			"have been finished since, and the recovery codes it showed may be the ones that count. Only this " +
 			"database's copy of it is dropped. Keep every recovery code.")
-	} else {
+	case forked:
+		e.println("The key events of your identity fork, so the prepared rotation cannot be finished.")
+	default:
 		e.println("If any recovery code already signed this rotation in a process that may have survived (for example a " +
 			"crash dump), finish it instead with `warded owner rotate`: a second rotation from the same state is a fork that " +
 			"freezes your identity.")
@@ -946,9 +956,18 @@ func (e *Env) abandonRotation(ctx context.Context, as *authstore.Store, snap *au
 	if err := deleteItem(e.nextSecret()); err != nil {
 		e.printf("Note: the next owner key could not be deleted (%v); the next owner command does.\n", err)
 	}
-	e.println("Discarded the prepared rotation: the recovery codes it showed are void; your current codes still count.")
+	if forked {
+		e.println("Discarded the prepared rotation.")
+	} else {
+		e.println("Discarded the prepared rotation: the recovery codes it showed are void; your current codes still count.")
+	}
 	if _, ok := snap.Setting(authstore.SettingRecoverMode); ok {
 		e.printf("%s is an external owner again, as before the recovery.\n", snap.Owner())
+		if forked {
+			e.println("Make a new identity the owner of this gateway: `warded owner init --warded --replace`.")
+		}
+	} else if forked {
+		e.println("Now move to a new identity: `warded owner migrate --from-warded`.")
 	}
 	return nil
 }
@@ -1015,6 +1034,10 @@ func (e *Env) OwnerRecover(ctx context.Context, args []string) error {
 	if snap, err = e.resolveCeremony(ctx, as, snap); err != nil {
 		return err
 	}
+	if err := blocked(snap); err != nil {
+		e.keepForkFile(snap)
+		return err
+	}
 	if pb, ok := snap.PendingRotation(); ok {
 		if o.kel != "" || o.log != "" || o.codesSet || o.thresholdSet {
 			return usagef("a rotation is already prepared: run `warded owner recover` with no option to finish it, or " +
@@ -1063,7 +1086,15 @@ func (e *Env) OwnerRecover(ctx context.Context, args []string) error {
 		return err
 	}
 	if err := k.Check(); err != nil {
-		return e.refuseKEL(k, err, snap.Owner() == "", "")
+		if k.Report.Fork != nil && snap.Owner() != "" {
+			_, err := e.foundFork(ctx, as, snap, k)
+			return err
+		}
+		source := ownerkey.KELMerged
+		if snap.Owner() == "" {
+			source = e.deadSource(x, ownerkey.KELGiven)
+		}
+		return e.refuseKEL(k, err, source, "")
 	}
 	replaced, err := e.replacedItem(snap, k) // RC3
 	if err != nil {
@@ -1453,6 +1484,9 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 		return err
 	}
 	if _, ok := snap.PendingRotation(); ok {
+		if err := blocked(snap); err != nil {
+			return err
+		}
 		return ownerkey.ErrRotationPending
 	}
 	old, mode := snap.Owner(), snap.OwnerMode()
@@ -1463,19 +1497,41 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 	case o.fromWarded && mode != authstore.OwnerModeWarded:
 		return fmt.Errorf("`owner migrate --from-warded` moves a did:warded owner held here, and %s is not one", old)
 	}
-	oldOwner, err := ownerkey.Open(e.ownerSecret()) // MG1 (W1–W3)
-	if errors.Is(err, ownerkey.ErrNoOwner) {
-		return fmt.Errorf("the key of this gateway's owner %s is not in your keychain; see docs/authority.md#recovery", old)
+	if o.fromWarded && heldFork(snap) == nil {
+		// The move rewrites owner-kel.json for the new owner: the fork that the
+		// file shows, if any, would be lost with it.
+		stored, err := e.fileFork(ctx, as, snap)
+		if err != nil && !isFork(err) {
+			return err
+		}
+		if stored {
+			if snap, err = as.Snapshot(ctx); err != nil {
+				return explainTamper(err)
+			}
+		}
 	}
-	if err != nil {
-		return fmt.Errorf("load the owner identity: %w", err)
-	}
-	if oldOwner.Issuer() != old || oldOwner.Warded() != o.fromWarded {
-		return ownerkey.ErrOwnerItem
-	}
+	forked := heldFork(snap) != nil
 	now := e.now()
-	if err := oldOwner.Sync(snap, now.Unix()); err != nil {
+	oldOwner, err := ownerkey.Open(e.ownerSecret()) // MG1 (W1–W3)
+	switch {
+	case errors.Is(err, ownerkey.ErrNoOwner) && forked:
+		// A blocked owner signs nothing: the move does not need its key.
+		oldOwner = nil
+		e.println("The key of your blocked owner identity is not in your keychain: the move does not need it.")
+	case errors.Is(err, ownerkey.ErrNoOwner):
+		return fmt.Errorf("the key of this gateway's owner %s is not in your keychain; see docs/authority.md#recovery", old)
+	case err != nil:
+		return fmt.Errorf("load the owner identity: %w", err)
+	case oldOwner.Issuer() != old || oldOwner.Warded() != o.fromWarded:
+		return ownerkey.ErrOwnerItem
+	default:
+		err = oldOwner.Sync(snap, now.Unix())
+	}
+	if err != nil && oldOwner != nil {
 		switch {
+		case errors.Is(err, ownerkey.ErrLogBehind) && forked:
+			return fmt.Errorf("%w. Without the latest database, start over with a new identity: `warded reset "+
+				"--forget-owner`, then `warded owner init --warded`", errLogBehind)
 		case errors.Is(err, ownerkey.ErrLogBehind) && o.fromWarded:
 			return errLogBehindWarded
 		case errors.Is(err, ownerkey.ErrLogBehind):
@@ -1486,7 +1542,7 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 	canSign := true
 	if o.fromWarded {
 		k, err := ownerkey.HeldKEL(snap, old)
-		canSign = err == nil && k.Check() == nil && k.Current() == oldOwner.KeyDID()
+		canSign = err == nil && oldOwner != nil && k.Check() == nil && k.Current() == oldOwner.KeyDID()
 	}
 	// A move with --revoke-old that stopped between MG5 and MG8 left the
 	// permissions revoked here and signed by nobody: finish it.
@@ -1499,13 +1555,21 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 	}
 	// MG2. A permission whose key was declared compromised does not count,
 	// and anyone who had that key may have made it: it is not moved. One
-	// signed on a branch of a fork is moved, listed in the dialog.
+	// signed on a branch of a fork is moved, listed in the dialog; so is one
+	// that only the other branch stops: whoever made that branch chose what
+	// it declares, and what this computer sealed after the fork does not
+	// count any more.
 	judge := newKeyJudge(snap)
+	var branch keyJudge
+	onBranch := false
+	if forked && oldOwner != nil {
+		branch, onBranch = branchJudge(snap, oldOwner.Item())
+	}
 	revoked := revokedIDs(snap)
 	var reissue, doubtful, dead, bound, consents []authstore.Delegation
 	for _, d := range snap.Delegations {
 		if d.Issuer != old || d.NotAfter < now.Unix() ||
-			(revoked[d.ID] || oldOwner.IsRevoked(d.ID)) && (!resumed || !slices.Contains(marker.IDs, d.ID)) {
+			(revoked[d.ID] || oldOwner != nil && oldOwner.IsRevoked(d.ID)) && (!resumed || !slices.Contains(marker.IDs, d.ID)) {
 			continue
 		}
 		switch a, ok := snap.AgentByDID(d.Audience); {
@@ -1515,10 +1579,10 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 			bound = append(bound, d)
 		case ok && a.Status == authstore.AgentEnabled:
 			d.Agent = a.Name
-			switch judge.code(authstore.LogDelegation, d.Bytes) {
-			case "":
+			switch code := judge.code(authstore.LogDelegation, d.Bytes); {
+			case code == "":
 				reissue = append(reissue, d)
-			case keylog.EKELDuplicity:
+			case code == keylog.EKELDuplicity || onBranch && branch.code(authstore.LogDelegation, d.Bytes) == "":
 				reissue, doubtful = append(reissue, d), append(doubtful, d)
 			default:
 				dead = append(dead, d)
@@ -1576,6 +1640,8 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 				body += fmt.Sprintf("\n  %s with %s", a.h.title(), a.with)
 			}
 		}
+	case o.revokeOld && forked:
+		body += "\n- the key events of the old owner fork: no revocation can be signed with it."
 	case o.revokeOld:
 		body += "\n- the old owner's key is not current any more: no revocation can be signed with it."
 	}
@@ -1587,7 +1653,7 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 	}
 	if len(doubtful) > 0 {
 		body += "\n\nWARNING: the key events of the old owner fork, so whoever caused the fork may have signed permissions " +
-			"too. These were signed on a branch of the fork, and the new identity will sign them again. Approve only if " +
+			"too. These count on a branch of the fork only, and the new identity will sign them again. Approve only if " +
 			"you granted every one of them:"
 		for _, d := range doubtful {
 			body += "\n  " + e.moveLine(d)
@@ -1629,8 +1695,8 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 	inForce := len(reissue)
 	reissue = slices.DeleteFunc(reissue, func(d authstore.Delegation) bool { return d.NotAfter <= now.Unix() })
 	ended := inForce - len(reissue)
-	oldItem := oldOwner.Item()
-	candItem, err := ownerkey.NewItemV2(y, st.Seed, oldItem.LogHead, oldItem.LogLen, nil) // MG7
+	head, ln := snap.LogHead()                                             // the old owner's (Sync)
+	candItem, err := ownerkey.NewItemV2(y, st.Seed, head, uint32(ln), nil) // MG7
 	if err != nil {
 		return err
 	}
@@ -1677,7 +1743,7 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 				rows = append(rows, authstore.Revoked{ID: l.ObjectID, NotAfter: l.NotAfter, RevokedAt: now.Unix()})
 			}
 		}
-		mark := migrationMarker{Head: hex.EncodeToString(oldItem.LogHead), IDs: []string{}}
+		mark := migrationMarker{Head: hex.EncodeToString(head), IDs: []string{}}
 		for _, d := range reissue {
 			mark.IDs = append(mark.IDs, d.ID)
 		}

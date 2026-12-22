@@ -918,7 +918,9 @@ func TestWardedFork(t *testing.T) {
 
 	h.activate()
 	h.setClock(t0.Add(3 * time.Minute))
+	h.approve = errors.New("declined") // storing the fork as evidence: see TestForkFound
 	r := h.runW(hu.typer(1, 0, 1), cmdOwner, []string{"recover", "--kel", kelN})
+	h.approve = nil
 	if !errors.Is(r.err, ownerkey.ErrOwnerKEL) || !strings.Contains(r.err.Error(), "migrate --from-warded") ||
 		!strings.Contains(r.out, "fork at sequence 1") {
 		t.Fatalf("forked log: %v\n%s", r.err, r.out)

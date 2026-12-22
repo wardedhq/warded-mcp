@@ -323,8 +323,8 @@ Cases:
   the old owner lapse within 7 days, or are revoked with the grants by
   `--revoke-old`, which makes the agreements accepted through them INVALID
   for whoever gets the status. Grants whose key was declared
-  compromised are not signed again, and those signed on a branch of a fork
-  only after the dialog listed each of them. Counterparties must be told out
+  compromised are not signed again, and those that count on a branch of a fork
+  only, after the dialog listed each of them. Counterparties must be told out
   of band; agreements that name the old owner do not move.
 - **Stolen recovery codes (`did:warded`).** Whoever holds enough rotation
   keys of an earlier state of the owner identity can sign a second
@@ -333,10 +333,20 @@ Cases:
   on approval, as evidence: every check then refuses keys introduced at the
   fork or after it (`E_KEL_DUPLICITY`), and no key of the identity is
   current, so no new permission or status of it can be added. No rule
-  picks a branch: start a new identity. For an owner held here
-  (`warded owner migrate --from-warded`), a fork that a file or an agreement
-  shows is explained and not stored: this computer keeps signing on its own
-  branch, and whoever has both rotations accepts none of it. The import
+  picks a branch: start a new identity. For an owner held here, any command
+  that finds a fork in a file or an agreement shows it and offers to store
+  it. On approval the owner is blocked: this computer signs nothing with the
+  identity any more, revocations included, and the way out is a new identity
+  (`warded owner migrate --from-warded`). `warded agent revoke` still
+  disables an agent here at once, but its revocation is not signed: copies
+  of its permissions elsewhere count until they end or go stale, unless the
+  fork itself stopped their key. Someone with stolen codes can therefore end
+  the identity, though not without your approval here. When you decline, this
+  computer keeps signing on its own branch, and whoever has both rotations
+  accepts none of it. The evidence is in the database, in the signing log
+  that the keychain anchors, and in `owner-kel.json`, which `warded reset`
+  keeps: only restoring all of them from before it makes this computer forget
+  the fork. The import
   checks the file's key events together with those already held, and refuses
   them, storing nothing, when they are not valid together, leave a gap or
   hold an element this version cannot read: stored, they would only make

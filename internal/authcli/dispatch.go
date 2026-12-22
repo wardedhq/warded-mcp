@@ -14,9 +14,10 @@ var (
 		"owner rotate [--soft|--keep-key|--compromised]  rotate the key of a did:warded owner held here",
 		"owner recover [--kel FILE]        take control of a did:warded owner again with recovery codes",
 		"owner migrate [--revoke-old]      move from a did:key owner held here to a did:warded one",
+		"owner migrate --from-warded       move from a did:warded owner that is forked or frozen to a new one",
 		"owner log export --out FILE       copy the owner signing log off this computer",
 		"owner kel export --out FILE       write the key events of a did:warded owner",
-		"owner kel import FILE             import the key events of a did:warded owner (DID-only mode)",
+		"owner kel import FILE             import the key events of a did:warded owner (DID-only mode), or the fork of one held here",
 	}
 	AgentUsage = []string{
 		"agent add NAME                    create a key for an AI agent",

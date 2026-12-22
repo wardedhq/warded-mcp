@@ -147,6 +147,14 @@ func (it Item) EventIn(k *KEL) bool {
 	})
 }
 
+// EventID returns the event_id that a version 2 item records, "" for none.
+func (it Item) EventID() string {
+	if len(it.Event) != eventLen {
+		return ""
+	}
+	return "sha256:" + hex.EncodeToString(it.Event)
+}
+
 // eventBytes returns the 32 bytes of an event_id "sha256:<64 hex>".
 func eventBytes(id string) ([]byte, bool) {
 	h, ok := strings.CutPrefix(id, "sha256:")

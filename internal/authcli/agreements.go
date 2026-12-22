@@ -333,7 +333,7 @@ func (e *Env) AgreementAdd(ctx context.Context, args []string) error {
 		}
 		return k.Identity == owner
 	})
-	imp, err := e.planBundleKEL(snap, own)
+	imp, err := e.planBundleKEL(ctx, as, snap, own)
 	if err != nil {
 		return err
 	}

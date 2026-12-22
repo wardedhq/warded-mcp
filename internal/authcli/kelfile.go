@@ -96,10 +96,11 @@ func readKELFile(dataDir, x string) *ownerkey.KEL {
 // KELFileLacks reports whether the owner-kel.json of dataDir lacks one of
 // the key events envs of x, the ones of the database. `warded reset`
 // refuses then: the database it would delete may hold the only copy. Events
-// that do not verify together are no use to anyone, and are not missed.
+// that do not verify together are no use to anyone, and are not missed; a
+// fork is evidence, and is.
 func KELFileLacks(dataDir, x string, envs [][]byte) bool {
 	k, err := ownerkey.NewKEL(x, envs)
-	if err != nil || k.Result.Verdict != keylog.Valid {
+	if err != nil || !usableLog(k) {
 		return false
 	}
 	f := readKELFile(dataDir, x)
@@ -151,7 +152,7 @@ func (e *Env) checkKELFile(k *ownerkey.KEL) error {
 		return nil // cannot happen: every event of each was checked
 	}
 	if m.Report.Fork != nil {
-		return &ownerkey.KELError{Code: m.Code(), Report: m.Report}
+		return &ownerkey.KELError{Code: m.Code(), Report: m.Report, Source: ownerkey.KELFileFork}
 	}
 	return fmt.Errorf("%s holds %s of your identity that this database lacks: the database was restored from a "+
 		"backup, or the identity was rotated on another computer. Nothing was signed, and the file was left as it is. "+
@@ -159,7 +160,8 @@ func (e *Env) checkKELFile(k *ownerkey.KEL) error {
 		KELPath(e.DataDir), plural(unknown, "key event", "key events"))
 }
 
-// repairKEL makes owner-kel.json hold k, the key events of the owner. Call
+// repairKEL makes owner-kel.json hold k, the key events of the owner (a
+// fork held as evidence included). Call
 // checkKELFile first. When the file lacked the current state, the command
 // that made that state could not say that the earlier recovery codes are
 // to be destroyed: repairKEL says it.
@@ -171,6 +173,10 @@ func (e *Env) repairKEL(k *ownerkey.KEL) error {
 	lacked := !hasEvent(readKELFile(e.DataDir, k.X), k.Tip().ID)
 	if err := writeFileAtomic(path, k.Bytes); err != nil {
 		return err
+	}
+	if k.Report.Fork != nil {
+		e.printf("%s holds the evidence of the fork now: %s\n", KELFile, path)
+		return nil
 	}
 	if lacked {
 		e.printf("%s lacked the current state of your owner identity (state %d); it is up to date now: %s\n", KELFile,

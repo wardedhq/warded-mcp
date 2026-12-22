@@ -247,6 +247,10 @@ func (e *Env) promote(ctx context.Context, as *authstore.Store, snap *authstore.
 // wardedOwner loads the did:warded owner held here and runs the preflight
 // W2–W6 of a signing command.
 func (e *Env) wardedOwner(snap *authstore.Snapshot) (*ownerkey.Owner, *ownerkey.KEL, error) {
+	if err := blocked(snap); err != nil { // before anything that has another way out
+		e.keepForkFile(snap)
+		return nil, nil, err
+	}
 	if _, ok := snap.PendingRotation(); ok {
 		// Finishing what an older database has prepared is no way out.
 		if err := e.databaseBehind(snap); err != nil {
@@ -605,7 +609,7 @@ func (e *Env) OwnerKELExport(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if k.Result.Verdict != keylog.Valid {
+	if !usableLog(k) {
 		return fmt.Errorf("the key events of %s do not verify (%s %s); nothing was written", x, k.Result.Verdict, k.Code())
 	}
 	if snap.OwnerMode() == authstore.OwnerModeWarded {
@@ -629,8 +633,14 @@ func (e *Env) OwnerKELExport(ctx context.Context, args []string) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	e.printf("Wrote %s of %s to %s (current event %s, sequence %d).\n", plural(len(k.Events), "key event", "key events"),
-		x, args[1], deref(k.Report.Tip), derefInt(k.Report.Sequence))
+	if k.Report.Fork != nil {
+		e.printf("Wrote %s of %s to %s. They fork at sequence %d: the file is the evidence that no key of this identity is "+
+			"current. Give it to the people who hold permissions or agreements of it.\n",
+			plural(len(k.Events), "key event", "key events"), x, args[1], *k.Report.Fork)
+	} else {
+		e.printf("Wrote %s of %s to %s (current event %s, sequence %d).\n", plural(len(k.Events), "key event", "key events"),
+			x, args[1], deref(k.Report.Tip), derefInt(k.Report.Sequence))
+	}
 	e.println("Anyone can check it:")
 	e.printf("  warded-verify keys %s\n", args[1])
 	e.printf("  node interop/ts-verifier/src/cli.ts keys %s\n", args[1])
@@ -639,13 +649,14 @@ func (e *Env) OwnerKELExport(ctx context.Context, args []string) error {
 
 // errKELImportWarded is `owner kel import` for an owner held here.
 var errKELImportWarded = errors.New("this computer signs for your identity, and its key events come from here; " +
-	"nothing was imported. If the identity was rotated elsewhere, take control again here with " +
+	"nothing was imported (only the evidence of a fork is, and this file shows none). If the identity was rotated " +
+	"elsewhere, take control again here with " +
 	"`warded owner recover --kel FILE`, or stop signing here with `warded reset --forget-owner` and " +
 	"`warded owner init --did`")
 
 // wardedShow prints the `owner show` lines of a did:warded owner held here
 // (database and files only, never the key).
-func (e *Env) wardedShow(snap *authstore.Snapshot, now time.Time) {
+func (e *Env) wardedShow(snap *authstore.Snapshot) {
 	x := snap.Owner()
 	k, err := ownerkey.HeldKEL(snap, x)
 	if err != nil || k.Report.Tip == nil {
@@ -653,8 +664,13 @@ func (e *Env) wardedShow(snap *authstore.Snapshot, now time.Time) {
 		return
 	}
 	tip := k.Tip()
-	e.printf("Current key:           %s (sequence %d)\n", shortDID(tip.Key), tip.Sequence)
-	e.printf("Recovery:              %d of %d codes, not on this computer\n", tip.Threshold, len(tip.Digests))
+	if k.Report.Fork != nil {
+		e.printf("State:                 BLOCKED: %v\n", blocked(snap))
+		e.println("Current key:           none (the key events fork)")
+	} else {
+		e.printf("Current key:           %s (sequence %d)\n", shortDID(tip.Key), tip.Sequence)
+		e.printf("Recovery:              %d of %d codes, not on this computer\n", tip.Threshold, len(tip.Digests))
+	}
 	if len(k.Report.Compromised) > 0 {
 		short := make([]string, len(k.Report.Compromised))
 		for i, c := range k.Report.Compromised {
@@ -663,11 +679,19 @@ func (e *Env) wardedShow(snap *authstore.Snapshot, now time.Time) {
 		e.printf("Keys declared:         %s\n", strings.Join(short, ", "))
 	}
 	e.printf("Key events:            %d of %d (%s)\n", len(k.Events), ownerkey.MaxOwnerEvents, sizeText(len(k.Bytes)))
-	if code := k.Code(); k.Result.Verdict != keylog.Valid || k.Report.Fork != nil {
+	if k.Report.Fork != nil {
+		for _, l := range kelReportLines(k) {
+			e.println("  " + l)
+		}
+		e.println("What still works:")
+		for _, l := range blockedHelp {
+			e.println("  " + l)
+		}
+	} else if code := k.Code(); k.Result.Verdict != keylog.Valid {
 		e.printf("WARNING:               the key events do not check (%s %s); nothing can be signed\n", k.Result.Verdict, code)
 	}
 	for _, l := range snap.Log {
-		if l.Kind == authstore.LogKeyEvent && l.ObjectID == tip.ID && tip.Sequence > 0 {
+		if l.Kind == authstore.LogKeyEvent && l.ObjectID == tip.ID && tip.Sequence > 0 && k.Report.Fork == nil {
 			e.printf("Last rotation:         %s\n", unixTime(l.At).In(e.loc()).Format("2006-01-02 15:04"))
 		}
 	}
@@ -676,11 +700,14 @@ func (e *Env) wardedShow(snap *authstore.Snapshot, now time.Time) {
 		if ev, err := ownerkey.PayloadEvent(p); err == nil {
 			id = shortID(ev.ID)
 		}
-		e.printf("Pending rotation:      %s: finish it with `warded owner rotate`, or discard it with "+
-			"`warded owner rotate --abandon`\n", id)
+		if k.Report.Fork != nil {
+			e.printf("Pending rotation:      %s: it cannot be finished; discard it with `warded owner rotate --abandon`\n", id)
+		} else {
+			e.printf("Pending rotation:      %s: finish it with `warded owner rotate`, or discard it with "+
+				"`warded owner rotate --abandon`\n", id)
+		}
 	}
 	e.printf("Key event log:         %s\n", KELPath(e.DataDir))
-	_ = now
 }
 
 func sizeText(n int) string {
@@ -705,6 +732,9 @@ func (e *Env) wardedWarnings(snap *authstore.Snapshot) []string {
 	}
 	if snap.OwnerMode() != authstore.OwnerModeWarded {
 		return out
+	}
+	if err := blocked(snap); err != nil {
+		return append(out, e.blockedLines(snap, err)...)
 	}
 	x := snap.Owner()
 	if _, ok := snap.PendingRotation(); ok {

@@ -5,6 +5,7 @@ package authcli
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -32,6 +33,7 @@ type kelImport struct {
 	res    keylog.Result        // VerifyKeyEvents of the merged log
 	report keylog.IdentityReport
 	events map[string]kelEvent // the merged events, by event_id
+	here   bool                // the owner's key is held here: the fork blocks it
 }
 
 // kelEvent is the part of a key event payload the import shows.
@@ -62,7 +64,11 @@ var errKELChanged = errors.New("the key events held for your owner changed while
 // Events that an owner held here does not have are refused: this computer
 // makes them, so the identity was rotated elsewhere, or this database is an
 // older one.
-func (e *Env) planBundleKEL(snap *authstore.Snapshot, evs []authstore.KeyEvent) (*kelImport, error) {
+//
+// A fork of such an owner is offered as evidence (foundFork). The agreement
+// is not added, whatever the human answers.
+func (e *Env) planBundleKEL(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot,
+	evs []authstore.KeyEvent) (*kelImport, error) {
 	owner := snap.Owner()
 	if len(evs) == 0 {
 		return nil, nil
@@ -83,9 +89,12 @@ func (e *Env) planBundleKEL(snap *authstore.Snapshot, evs []authstore.KeyEvent) 
 	if len(imp.add) == 0 {
 		return nil, nil
 	}
-	e.printFork(imp)
 	if snap.OwnerMode() != authstore.OwnerModeWarded {
+		e.printFork(imp)
 		return imp, nil
+	}
+	if imp.report.Fork != nil {
+		return nil, e.bundleFork(ctx, as, snap, evs)
 	}
 	for _, ev := range imp.add {
 		k := imp.events[ev.ID]
@@ -95,6 +104,31 @@ func (e *Env) planBundleKEL(snap *authstore.Snapshot, evs []authstore.KeyEvent) 
 		"hold: someone rotated it elsewhere with your recovery codes, or this database was restored from a backup. The "+
 		"agreement was not added. If it was you, take control again here with your latest key events: `warded owner "+
 		"recover --kel FILE`", plural(len(imp.add), "key event", "key events"))
+}
+
+// bundleFork is foundFork for the key events evs of the owner held here, from
+// an agreement bundle.
+func (e *Env) bundleFork(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot, evs []authstore.KeyEvent) error {
+	snap, release, err := e.releasable(ctx, as, snap)
+	if err != nil {
+		return err
+	}
+	defer release()
+	x := snap.Owner()
+	var file [][]byte
+	for _, ev := range evs {
+		file = append(file, ev.Bytes)
+	}
+	k, err := mergeKEL(x, heldEnvelopes(snap, x), envelopes(readKELFile(e.DataDir, x)), file)
+	if err != nil {
+		return err
+	}
+	if snap.OwnerMode() != authstore.OwnerModeWarded || k.Report.Fork == nil {
+		return errKELChanged // another command ran meanwhile
+	}
+	e.println("The agreement carries key events of your owner identity that are not held here.")
+	_, err = e.foundFork(ctx, as, snap, k)
+	return fmt.Errorf("the agreement was not added: %w", err)
 }
 
 // unreadable reports whether code is a note of K1 or K4: an element this

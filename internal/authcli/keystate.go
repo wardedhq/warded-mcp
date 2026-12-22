@@ -278,7 +278,7 @@ func (e *Env) deadLines(w io.Writer, snap *authstore.Snapshot, j keyJudge, a aut
 	fmt.Fprintf(w, "Warning:    %s of %s %s not count any more (%s)", plural(n, "permission", "permissions"), a.Name,
 		verb, notCounting(code, n))
 	switch {
-	case snap.OwnerMode() == authstore.OwnerModeWarded && code == keylog.EKELDuplicity:
+	case heldFork(snap) != nil:
 		fmt.Fprint(w, " — run `warded owner migrate --from-warded`")
 	case snap.OwnerMode() == authstore.OwnerModeWarded:
 		var ds []authstore.Delegation

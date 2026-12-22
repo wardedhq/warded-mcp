@@ -83,7 +83,7 @@ func (e *Env) openSigner(ctx context.Context) (*signer, error) {
 		e.printf("Note: %s.\n", note)
 	}
 	if snap.OwnerMode() == authstore.OwnerModeWarded {
-		o, _, err := e.wardedOwner(snap) // W2–W6
+		o, _, err := e.signerFor(ctx, as, snap) // W2–W6
 		if err != nil {
 			return nil, err
 		}
@@ -488,7 +488,7 @@ func (e *Env) OwnerShow(ctx context.Context, args []string) error {
 		e.printf("WARNING:               the stored gateway identity %s does not match this install's\n", c)
 	}
 	if snap.OwnerMode() == authstore.OwnerModeWarded {
-		e.wardedShow(snap, now)
+		e.wardedShow(snap)
 	}
 	e.printf("Signing log:           %d entries\n", len(snap.Log))
 	unexpired := 0
@@ -498,7 +498,10 @@ func (e *Env) OwnerShow(ctx context.Context, args []string) error {
 		}
 	}
 	e.printf("Unexpired permissions: %d of %d\n", unexpired, capacity)
-	if due, agent, ok := renewalDue(snap, now); ok {
+	if due, agent, ok := renewalDue(snap, now); ok && heldFork(snap) != nil {
+		e.printf("Next renewal due:      none possible; a permission of %s goes stale at %s\n", agent,
+			due.In(e.loc()).Format("2006-01-02 15:04"))
+	} else if ok {
 		e.printf("Next renewal due:      %s (permission of %s)\n", due.In(e.loc()).Format("2006-01-02 15:04"), agent)
 	} else {
 		e.println("Next renewal due:      none (permissions stay fresh until they end)")
@@ -620,7 +623,8 @@ func (e *Env) OwnerLogExport(ctx context.Context, args []string) error {
 const forkDialogLines = 24
 
 // OwnerKELImport runs `warded owner kel import FILE` (DID-only mode,
-// did:warded owner). The file's key events are merged with those held for
+// did:warded owner; for one held here, only a fork is imported, see
+// importForkHere). The file's key events are merged with those held for
 // the owner and verified together (planKELImport). What is new is stored
 // after approval in a system dialog; a fork is shown in full first.
 func (e *Env) OwnerKELImport(ctx context.Context, args []string) error {
@@ -644,7 +648,7 @@ func (e *Env) OwnerKELImport(ctx context.Context, args []string) error {
 		return errors.New("key events are only needed for a did:warded owner: pin one first with `warded owner init --did DID`")
 	}
 	if snap.OwnerMode() == authstore.OwnerModeWarded {
-		return errKELImportWarded
+		return e.importForkHere(ctx, as, data)
 	}
 	if snap.OwnerMode() != authstore.OwnerModeDID {
 		return fmt.Errorf("key events are imported only for an external owner (DID-only mode), and %s is not one "+
@@ -704,12 +708,21 @@ func (e *Env) approveKEL(ctx context.Context, imp *kelImport, from string) error
 				fmt.Sprintf("… and %d more lines, shown in the terminal.", len(fork)-forkDialogLines+1))
 		}
 		body += "\n\nWARNING: two rotations or more were signed from the same state: someone holds enough recovery " +
-			"codes (rotation keys) of an earlier state of this identity.\n" + strings.Join(shown, "\n") +
-			"\n\nAfter the import, every check of your owner's keys sees both branches (" + imp.res.Verdict + ", " +
+			"codes (rotation keys) of an earlier state of this identity.\n" + strings.Join(shown, "\n")
+	}
+	switch {
+	case len(fork) > 0 && imp.here:
+		body += "\n\nAfter the import, this computer signs nothing with this identity any more, for good: no permission, " +
+			"renewal, revocation or rotation. Permissions signed with a key introduced at the fork or after it, or " +
+			"declared compromised on any branch, stop counting here at once: calls that need them are refused. Then move to a new identity (`warded owner migrate " +
+			"--from-warded`), which signs the permissions of your agents again, after a dialog that lists them. Decline to import nothing: this computer goes " +
+			"on as before, but nobody who has both rotations accepts what it signs."
+	case len(fork) > 0:
+		body += "\n\nAfter the import, every check of your owner's keys sees both branches (" + imp.res.Verdict + ", " +
 			resultCode(imp.res) + "): keys introduced at the fork or after it do not count, and no key of the " +
 			"identity is current any more, so no new permission or status it signs can be added here. Approve only " +
 			"to keep these events as evidence of the fork; decline to import nothing."
-	} else {
+	default:
 		body += "\n\nAfter the import: " + imp.state() + "."
 	}
 	return e.Approve(ctx, title, body)

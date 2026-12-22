@@ -226,12 +226,14 @@ func (e *Env) StatusLines(ctx context.Context, w io.Writer, p policy.Policy) {
 			continue
 		}
 		e.deadLines(w, snap, judge, a, agentPerms(snap, a, now))
-		if missing := e.missingAliases(snap, a, now); len(missing) > 0 {
+		if missing := e.missingAliases(snap, a, now); len(missing) > 0 && heldFork(snap) == nil {
 			fmt.Fprintf(w, "Warning:    %s now has another identifier that the permissions of %s do not list — "+
 				"run `warded agent grant %s --refresh`\n", strings.Join(e.chatLabels(missing), ", "), a.Name, a.Name)
 		}
 	}
-	if due, _, ok := renewalDue(snap, now); ok {
+	if due, _, ok := renewalDue(snap, now); ok && heldFork(snap) != nil {
+		fmt.Fprintf(w, "Renewal:    none possible: a permission goes stale %s\n", due.In(e.loc()).Format("2006-01-02 15:04"))
+	} else if ok {
 		fmt.Fprintf(w, "Renewal:    due %s — run `warded owner renew` before then\n",
 			due.In(e.loc()).Format("2006-01-02 15:04"))
 	}
@@ -272,7 +274,8 @@ func (e *Env) refusedLine(ctx context.Context) string {
 	if agent != "" {
 		latest += " from " + agent
 	}
-	switch hint := refusalHint(code, agent); {
+	hint := e.refusalHintFor(ctx, code, agent)
+	switch {
 	case code == profile.ErrReqMissing:
 		latest += " from an AI app without an agent key — " + hint
 	case hint != "":
@@ -285,6 +288,19 @@ func (e *Env) refusedLine(ctx context.Context) string {
 // letters), so that it is safe to print.
 func validCode(code string) bool {
 	return strings.HasPrefix(code, "E_") && !strings.ContainsFunc(code, func(r rune) bool { return (r < 'A' || r > 'Z') && r != '_' })
+}
+
+// refusalHintFor is refusalHint, without the commands that a blocked owner
+// refuses: `warded status` names the way out.
+func (e *Env) refusalHintFor(ctx context.Context, code, agent string) string {
+	if code != profile.ErrReqMissing {
+		if as, err := e.authStore(); err == nil {
+			if snap, err := as.Snapshot(ctx); err == nil && heldFork(snap) != nil {
+				return ""
+			}
+		}
+	}
+	return refusalHint(code, agent)
 }
 
 // refusalHint is what to do about a refusal, or a call preview mode says
@@ -407,7 +423,7 @@ func (e *Env) previewSummary(ctx context.Context, kinds ...string) []string {
 			if c.code == profile.ErrReqMissing {
 				who = "an AI app without an agent key"
 			}
-			if hint := refusalHint(c.code, name); hint != "" {
+			if hint := e.refusalHintFor(ctx, c.code, name); hint != "" {
 				who = strings.TrimPrefix(who+" — "+hint, " — ")
 			}
 			if who != "" {

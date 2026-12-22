@@ -263,7 +263,11 @@ func (e *Env) AgentRevoke(ctx context.Context, args []string) error {
 
 	// What it does, before the code.
 	if a.Status == authstore.AgentRevoked {
-		e.printf("Agent %s is already disabled here; this signs its revocation again.\n", r.name)
+		if blocked(snap) != nil {
+			e.printf("Agent %s is already disabled here.\n", r.name)
+		} else {
+			e.printf("Agent %s is already disabled here; this signs its revocation again.\n", r.name)
+		}
 	}
 	if r.grantsOnly {
 		e.printf("This revokes the permissions %s holds, now:\n", r.name)
@@ -394,7 +398,8 @@ func maxConsentAge(snap *authstore.Snapshot, ids []string) int64 {
 // signRevocation signs R = {active: [], revoked: ids}, writes it to the
 // status file, and runs the end-of-command renewal (active ids only). It
 // does nothing for an external owner. For a did:warded owner held here,
-// the preflight W1–W6 runs first.
+// the preflight W1–W6 runs first; one whose key events fork signs nothing,
+// and the revocation counts here only.
 func (e *Env) signRevocation(ctx context.Context, as *authstore.Store, mode string, r revokeArgs, a authstore.Agent,
 	revoke []string, rows []authstore.Revoked) error {
 	if mode != authstore.OwnerModeKey && mode != authstore.OwnerModeWarded {
@@ -419,7 +424,14 @@ func (e *Env) signRevocation(ctx context.Context, as *authstore.Store, mode stri
 		if snap, err = e.resolveCeremony(ctx, as, snap); err != nil { // W1
 			return fmt.Errorf("%s is disabled here, but its revocation cannot be signed: %w", r.name, err)
 		}
-		if _, _, err := e.wardedOwner(snap); err != nil { // W2–W6
+		_, _, err = e.signerFor(ctx, as, snap) // W2–W6
+		if now, serr := as.Snapshot(ctx); serr == nil && blocked(now) != nil {
+			// Held before, or stored just now: the agent is revoked here, and
+			// nothing is signed with the identity.
+			e.blockedRevocation(r, rows)
+			return nil
+		}
+		if err != nil {
 			return fmt.Errorf("%s is disabled here, but its revocation cannot be signed: %w", r.name, err)
 		}
 	}

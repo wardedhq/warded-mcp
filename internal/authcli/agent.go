@@ -188,7 +188,7 @@ func (e *Env) AgentShow(ctx context.Context, args []string) error {
 			return
 		}
 		e.printf("      DOES NOT COUNT ANY MORE: %s", notCounting(code, 1))
-		if snap.OwnerMode() == authstore.OwnerModeWarded && code == keylog.EKeyCompromised {
+		if snap.OwnerMode() == authstore.OwnerModeWarded && code == keylog.EKeyCompromised && heldFork(snap) == nil {
 			for _, c := range againCommands(snap, []authstore.Delegation{p.Row}) {
 				e.printf("; sign it again with `%s`", c)
 			}

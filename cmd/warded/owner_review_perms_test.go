@@ -541,8 +541,8 @@ func TestAgreementAddOwnerKeyEvents(t *testing.T) {
 	})
 }
 
-// A fork found in a file is not stored, so this computer goes on signing on
-// its own branch. The message says that, and both branches are shown in
+// A fork found in a file and not stored (declined) leaves this computer
+// signing on its own branch. The message says that, and both branches are shown in
 // full: they are the evidence that someone else holds recovery codes.
 func TestForkOfAFileIsExplained(t *testing.T) {
 	h, hu := wardedOwner(t)
@@ -561,7 +561,9 @@ func TestForkOfAFileIsExplained(t *testing.T) {
 
 	h.activate()
 	h.setClock(t0.Add(3 * time.Minute))
+	h.approve = errors.New("declined")
 	r := h.runW(hu.typer(1, 0, 1), cmdOwner, []string{"recover", "--kel", kelN})
+	h.approve = nil
 	if !errors.Is(r.err, ownerkey.ErrOwnerKEL) {
 		t.Fatalf("recover: %v", r.err)
 	}

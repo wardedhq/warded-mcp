@@ -26,7 +26,7 @@ const (
 // Authority settings keys.
 const (
 	SettingOwner     = "owner"      // the pinned owner DID
-	SettingOwnerMode = "owner_mode" // OwnerModeKey or OwnerModeDID
+	SettingOwnerMode = "owner_mode" // one of the owner modes
 	SettingGateway   = "gateway"    // this gateway's DID (G), cached
 )
 
@@ -34,7 +34,16 @@ const (
 const (
 	OwnerModeKey = "key" // a did:key whose key is in this computer's keychain
 	OwnerModeDID = "did" // an external signer: objects signed elsewhere are enrolled
+	// OwnerModeWarded is a did:warded whose current key is in this
+	// computer's keychain. No command of this version sets it, and none
+	// signs, enrolls or imports key events in it; `warded reset`, which
+	// keeps the owner's keychain item, counts it as local (LocalOwner).
+	OwnerModeWarded = "warded"
 )
+
+// LocalOwner reports whether an owner in mode mode has its key in this
+// computer's keychain.
+func LocalOwner(mode string) bool { return mode == OwnerModeKey || mode == OwnerModeWarded }
 
 // Agent statuses.
 const (

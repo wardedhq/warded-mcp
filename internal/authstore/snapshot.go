@@ -35,7 +35,8 @@ func (s *Snapshot) Owner() string {
 	return v
 }
 
-// OwnerMode returns OwnerModeKey or OwnerModeDID, "" when no owner is pinned.
+// OwnerMode returns the owner mode (OwnerModeKey, OwnerModeDID or
+// OwnerModeWarded), "" when no owner is pinned.
 func (s *Snapshot) OwnerMode() string {
 	v, _ := s.Setting(SettingOwnerMode)
 	return v

@@ -524,3 +524,46 @@ func TestPruneExpired(t *testing.T) {
 		t.Fatal("the signing log was pruned")
 	}
 }
+
+// TestResetInfo: the agents, sorted, and whether the owner's key is on this
+// computer, which is the case in owner modes key and warded only.
+func TestResetInfo(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, false)
+	if agents, local, err := ResetInfo(ctx, h.st.DB); err != nil || agents != nil || local {
+		t.Fatalf("never enabled: %v, %t, %v", agents, local, err)
+	}
+	if err := Enable(ctx, h.st); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		mode  string // "" sets none
+		local bool
+	}{
+		{"", false},
+		{OwnerModeKey, true},
+		{OwnerModeDID, false},
+		{OwnerModeWarded, true},
+		{"other", false},
+	} {
+		err := h.as.Update(ctx, "test", func(tx *Tx) error {
+			for _, n := range []string{"zed", "amy"} {
+				if err := tx.PutAgent(Agent{Name: n, DID: "did:key:z" + n, Account: "agent-key:" + n,
+					Status: AgentEnabled, CreatedAt: 1}); err != nil {
+					return err
+				}
+			}
+			if tc.mode == "" {
+				return nil
+			}
+			return tx.PutSetting(SettingOwnerMode, []byte(tc.mode))
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		agents, local, err := ResetInfo(ctx, h.st.DB)
+		if err != nil || strings.Join(agents, ",") != "amy,zed" || local != tc.local || LocalOwner(tc.mode) != tc.local {
+			t.Errorf("owner mode %q: %v, %t, %v; want local %t", tc.mode, agents, local, err, tc.local)
+		}
+	}
+}

@@ -748,7 +748,7 @@ func TestDIDWardedOwner(t *testing.T) {
 	if len(r.dialogs) != 1 || r.codes != 0 {
 		t.Fatalf("kel import: %d dialogs, %d codes", len(r.dialogs), r.codes)
 	}
-	wantIn(t, r.out, "Imported 1 key events of "+x+" (verdict VALID).", "sequence 0")
+	wantIn(t, r.out, "Imported 1 key event of "+x+" (verdict VALID).", "sequence 0")
 
 	h.must(cmdAgent, []string{"add", "bob"})
 	bob, _ := h.snapshot().Agent("bob")

@@ -295,10 +295,12 @@ granted are not renewed: they stop counting for whoever has the new key
 events, sealed or not.
 
 `recover` starts from every key event it can find: the database,
-`owner-kel.json` and `--kel FILE`. When none of them has the key in the
-keychain, they are older than it (files restored from a backup): it signs
-nothing, since a second rotation of a state you already left would fork
-your identity. Give your latest `owner-kel.json` with `--kel FILE`.
+`owner-kel.json` and `--kel FILE`. The keychain records, with your key, the
+last key event of your identity. When none of these sources has that event,
+they are older than the keychain (files restored from a backup), even if the
+rotation they miss kept the key (`--keep-key`): it signs nothing, since a
+second rotation of a state you already left would fork your identity. Give
+your latest `owner-kel.json` with `--kel FILE`.
 
 ### Moving from a did:key owner
 
@@ -617,9 +619,10 @@ refused calls: they all ran.
   `warded reset --forget-owner` deletes the owner key too.
 - For a [rotatable owner](#a-rotatable-owner), `warded reset` also keeps
   `owner-kel.json`; `owner init --warded` reuses the identity only if the
-  key events end at the key in the keychain (`--kel FILE` adds those of
-  another copy). It refuses, deleting nothing, while a rotation is prepared
-  and not finished, while another command uses the owner identity, and when
+  key events hold the last one that the keychain records and end at the key
+  in the keychain (`--kel FILE` adds those of another copy). It refuses,
+  deleting nothing, while a rotation is prepared and not finished, while
+  another command uses the owner identity, and when
   the database holds key events that `owner-kel.json` lacks: they would be
   lost, and the identity with them. `warded owner kel export --out FILE`
   writes them to both files. That holds too for a rotatable owner that you
@@ -701,9 +704,9 @@ another computer. Run `warded owner recover` (with `--kel FILE`, the
 latest `owner-kel.json`, if the rotation happened elsewhere).
 
 **"owner-kel.json holds N key events of your identity that this database
-lacks"**, or **"the key events known here are older than the key in your
-keychain"**: this computer's files were restored from a backup, or the
-identity was rotated on another computer. warded signs nothing from the
+lacks"**, or **"the key events known here"** (or **"given here"**) **"are
+older than your keychain"**: this computer's files were restored from a
+backup, or the identity was rotated on another computer. warded signs nothing from the
 older state: a second rotation of it would fork your identity.
 
 1. Best: put back the latest database.

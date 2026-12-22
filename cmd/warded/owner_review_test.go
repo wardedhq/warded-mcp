@@ -5,9 +5,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -106,6 +108,17 @@ func (h *secHarness) blockKELFile() func() {
 	}
 }
 
+// recorded fails unless the keychain records the owner's event of sequence
+// seq, the last one, with its key.
+func (h *secHarness) recorded(seq int64) {
+	h.t.Helper()
+	k, it := h.ownerKEL(), h.ownerItem()
+	if tip := k.Tip(); tip.Sequence != seq || int64(it.Sequence) != seq || "sha256:"+hex.EncodeToString(it.Event) != tip.ID {
+		h.t.Fatalf("the keychain records event %x (sequence %d); the last one is %s (sequence %d, want %d)", it.Event,
+			it.Sequence, tip.ID, tip.Sequence, seq)
+	}
+}
+
 // settled fails unless no ceremony is left open and the key in the keychain
 // is the current one of n key events that do not fork.
 func (h *secHarness) settled(n int) {
@@ -118,6 +131,7 @@ func (h *secHarness) settled(n int) {
 		h.t.Fatalf("%d key events (want %d), fork %v, current key in the keychain: %t", len(k.Events), n, k.Report.Fork,
 			k.Current() == ownerkey.KeyOf(h.ownerItem()))
 	}
+	h.recorded(int64(n - 1))
 }
 
 // A rotation that is recorded, but whose key event is not in owner-kel.json
@@ -293,7 +307,7 @@ func TestRestoredDatabaseNeverForks(t *testing.T) {
 			t.Fatal(err)
 		}
 		r = h.runW(hu.typer(0, 1, 2), cmdOwner, []string{"recover"})
-		if !errors.Is(r.err, ownerkey.ErrKeyNotCurrent) || !strings.Contains(r.err.Error(), "older than the key in your keychain") {
+		if !errors.Is(r.err, ownerkey.ErrKeyNotCurrent) || !strings.Contains(r.err.Error(), "older than your keychain") {
 			t.Fatalf("recover with both restored: %v\n%s", r.err, r.out)
 		}
 		kept(h, file0, item)
@@ -368,9 +382,9 @@ func TestRestoredDatabaseNeverForks(t *testing.T) {
 }
 
 // A kept identity is reused from every key event known: an older --kel file
-// does not hide a rotation that owner-kel.json has, nor replace it. With an
-// older file alone, a rotation that kept the key cannot be seen: the command
-// says so, with the state it is about to reuse.
+// does not hide a rotation that owner-kel.json has, nor replace it. An older
+// file alone is refused, also when the rotation it misses kept the key: the
+// keychain records the last event.
 func TestReuseWithOlderKeyEvents(t *testing.T) {
 	setup := func(t *testing.T) (*secHarness, string, []byte) {
 		h, hu := wardedOwner(t)
@@ -392,15 +406,28 @@ func TestReuseWithOlderKeyEvents(t *testing.T) {
 		h.settled(2)
 	})
 	t.Run("older file alone", func(t *testing.T) {
-		h, kel0, _ := setup(t)
+		h, kel0, latest := setup(t)
 		if err := os.Remove(h.kelPath()); err != nil {
 			t.Fatal(err)
 		}
-		r := h.mustW(newHuman(), cmdOwner, []string{"init", "--warded", "--kel", kel0})
-		before, _, _ := strings.Cut(r.out, "type the code")
-		if !strings.Contains(before, "Its key events end at state 0") || !strings.Contains(before, "--keep-key") {
-			t.Fatalf("reuse:\n%s", r.out)
+		item := h.ownerItem()
+		for _, args := range [][]string{{"init", "--warded", "--kel", kel0}, {"recover", "--kel", kel0}} {
+			r := h.runW(newHuman(), cmdOwner, args)
+			if !errors.Is(r.err, ownerkey.ErrKeyNotCurrent) || r.codes != 0 || len(r.dialogs) != 0 ||
+				!strings.Contains(r.err.Error(), "end at state 0") || !strings.Contains(r.err.Error(), "lack the event of state 1") ||
+				!strings.Contains(r.err.Error(), "with --kel FILE") {
+				t.Fatalf("%v: %v\n%s", args, r.err, r.out)
+			}
 		}
+		if _, err := os.Stat(h.kelPath()); err == nil || !reflect.DeepEqual(item, h.ownerItem()) {
+			t.Fatal("a refused command wrote something")
+		}
+		kel1 := filepath.Join(t.TempDir(), "kel1.json")
+		if err := os.WriteFile(kel1, latest, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h.mustW(newHuman(), cmdOwner, []string{"init", "--warded", "--kel", kel1})
+		h.settled(2)
 	})
 }
 

@@ -47,25 +47,43 @@ func TestItemV2Codec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A candidate records no event; Promote records it.
+	b, err := it.Encode()
+	if err != nil || len(b) != headerLenV2 || !bytes.Equal(b[66:102], make([]byte, 36)) {
+		t.Fatalf("candidate: %x %v", b, err)
+	}
+	if back, err := Decode(b); err != nil || len(back.Event) != 0 || back.Sequence != 0 {
+		t.Fatalf("candidate round trip: %+v %v", back.Event, err)
+	}
+	noEvent := bytes.Clone(b)
+	noEvent[101] = 1
+	if _, err := Decode(noEvent); !errors.Is(err, ErrCorrupt) {
+		t.Fatal("Decode accepted a sequence without an event")
+	}
+	it.Event, it.Sequence = bytes.Repeat([]byte{7}, 32), 0x01020304
 	for i := range CapacityV2 {
 		var p [prefixLen]byte
 		p[0], p[1] = byte(i), 0xee
 		it.Revoked = append(it.Revoked, RevokedID{Prefix: p, NotAfter: t0.Unix()})
 	}
-	b, err := it.Encode()
-	if err != nil || len(b) != 1884 || len(b) > keystore.MaxSecretSize {
-		t.Fatalf("89 entries: %d bytes, %v", len(b), err)
+	b, err = it.Encode()
+	if err != nil || len(b) != 1900 || len(b) > keystore.MaxSecretSize {
+		t.Fatalf("88 entries: %d bytes, %v", len(b), err)
 	}
-	// Golden layout: version, flags, seed, identity, head, length, n.
+	// Golden layout: version, flags, seed, identity, event, sequence, head,
+	// length, n.
 	want := append([]byte{2, 0}, bytes.Repeat([]byte{9}, 32)...)
 	want = append(want, bytes.Repeat([]byte{0x3f}, 32)...)
+	want = append(want, bytes.Repeat([]byte{7}, 32)...)
+	want = append(want, 1, 2, 3, 4)
 	want = append(want, bytes.Repeat([]byte{8}, 32)...)
-	want = append(want, 0, 0, 0, 12, 0, 89)
+	want = append(want, 0, 0, 0, 12, 0, 88)
 	if !bytes.Equal(b[:headerLenV2], want) {
 		t.Fatalf("header %x", b[:headerLenV2])
 	}
 	back, err := Decode(b)
-	if err != nil || back.Version != 2 || back.IdentityDID() != x || back.LogLen != 12 || len(back.Revoked) != 89 ||
+	if err != nil || back.Version != 2 || back.IdentityDID() != x || back.LogLen != 12 || len(back.Revoked) != 88 ||
+		!bytes.Equal(back.Event, it.Event) || back.Sequence != it.Sequence ||
 		back.Capacity() != CapacityV2 {
 		t.Fatalf("round trip: %+v %v", back.IdentityDID(), err)
 	}
@@ -74,10 +92,10 @@ func TestItemV2Codec(t *testing.T) {
 	}
 	it.Revoked = append(it.Revoked, RevokedID{NotAfter: t0.Unix()})
 	if _, err := it.Encode(); err == nil {
-		t.Fatal("90 entries encoded")
+		t.Fatal("89 entries encoded")
 	}
-	over := append(bytes.Clone(b[:headerLenV2-2]), 0, 90)
-	over = append(over, bytes.Repeat([]byte{1}, 90*entryLen)...)
+	over := append(bytes.Clone(b[:headerLenV2-2]), 0, 89)
+	over = append(over, bytes.Repeat([]byte{1}, 89*entryLen)...)
 	flags := bytes.Clone(b)
 	flags[1] = 1
 	for _, bad := range [][]byte{b[:headerLenV2-1], append(bytes.Clone(b), 0), flags, over} {

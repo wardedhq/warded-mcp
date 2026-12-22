@@ -281,11 +281,15 @@ Cases:
 - **A rolled-back database or keychain item (`did:warded` held here).**
   Key events are entries of the owner signing log, so a database older
   than the keychain's record refuses to sign, and so does one that lacks
-  key events that `owner-kel.json` holds. A keychain item whose key is not
-  the current one refuses too: `warded owner recover` rotates again, but
-  only when the key events it has know that key. If they do not, they are
-  older than it, and it signs nothing: a second rotation of a state already
-  left would fork the identity. A consistent restore of the whole machine
+  key events that `owner-kel.json` holds. The keychain item also records
+  the last key event (its id and its sequence), written together with the
+  key once the database holds the event: a database, or a file given to
+  reuse or recover the identity, that lacks this event is older, and is
+  refused, also when the rotation it misses kept the key. A keychain item
+  whose key is not the current one refuses too: `warded owner recover`
+  rotates again, but only when the key events it has include the one the
+  item records. Otherwise it signs nothing: a second rotation of a state
+  already left would fork the identity. A consistent restore of the whole machine
   (database, files and keychain) rewinds the identity locally: the gateway
   signs with a key that a later rotation retired, and its own key events say
   VALID; relying parties that hold the newer events judge those signatures
@@ -446,7 +450,8 @@ With per-agent permissions:
   your user can read them.
 - **Per-agent permissions** add items next to the master key, with the same
   attributes and the same per-OS behaviour: `owner-key` (the owner
-  identity, the head of its signing log and the permissions it revoked),
+  identity, the head of its signing log and the permissions it revoked;
+  for a `did:warded` owner, also the last key event of the identity),
   `owner-key-next` (for a `did:warded` owner held here, the next key while
   a rotation is in progress) and `agent-key:NAME` (one per agent). Outside
   the default data directory their names carry a hash of the directory. A
@@ -456,9 +461,9 @@ With per-agent permissions:
   the one it read; a program that replaces it between that check and the
   write is not detected.
   Each item holds at most 1900 bytes on every platform, which bounds the
-  owner's unexpired permissions to 90 at a time (89 for a `did:warded`
-  owner, whose item also names the identity; a command that would exceed
-  it is refused before signing). The owner items are read only by terminal
+  owner's unexpired permissions to 90 at a time (88 for a `did:warded`
+  owner, whose item also names the identity and its last key event; a
+  command that would exceed it is refused before signing). The owner items are read only by terminal
   commands; agent items by their relay and by the commands that act for
   the agent. `warded agent revoke` deletes the agent's item,
   `warded reset` deletes every agent item and keeps the owner item (and

@@ -26,6 +26,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -38,20 +39,26 @@ import (
 //	version(1) | flags(1) | seed(32) | log_head(32) | log_len(u32)
 //	| n(u16) | n × { id_prefix(16) | not_after(u32 seconds since 2020-01-01Z) }
 //
-// Version 2 (a did:warded owner) adds the identity after the seed, the 32
+// Version 2 (a did:warded owner) adds, after the seed, the identity, the 32
 // bytes whose lowercase hex follows "did:warded:" (RFC-0002 §2.2), which
-// binds the item to the pinned owner: a did:warded is not its own key.
+// binds the item to the pinned owner (a did:warded is not its own key), and
+// the last key event known when the key was put there: the 32 bytes of its
+// event_id and its sequence. Key events that lack that event are older than
+// the key, also after a rotation that kept the key. A candidate item, whose
+// event is not recorded yet, has 32 zero bytes and sequence 0 there.
 //
-//	version(1) = 2 | flags(1) = 0 | op_seed(32) | identity(32) | log_head(32)
-//	| log_len(u32) | n(u16) | n × { id_prefix(16) | not_after(u32) }
+//	version(1) = 2 | flags(1) = 0 | op_seed(32) | identity(32) | event_id(32)
+//	| sequence(u32) | log_head(32) | log_len(u32) | n(u16)
+//	| n × { id_prefix(16) | not_after(u32) }
 //
 // Integers are big-endian.
 const (
 	itemVersion   = 1
 	itemVersionV2 = 2
 	headerLen     = 1 + 1 + ed25519.SeedSize + 32 + 4 + 2
-	headerLenV2   = headerLen + identityLen
+	headerLenV2   = headerLen + identityLen + eventLen + 4
 	identityLen   = 32
+	eventLen      = 32
 	entryLen      = prefixLen + 4
 	prefixLen     = 16
 	// epoch is 2020-01-01T00:00:00Z: not_after is stored relative to it.
@@ -63,9 +70,9 @@ const (
 // must always fit in the keychain item.
 const Capacity = 90
 
-// CapacityV2 is Capacity for a did:warded owner, whose item header is 32
-// bytes longer: 104 + 89 × 20 = 1884 bytes.
-const CapacityV2 = 89
+// CapacityV2 is Capacity for a did:warded owner, whose item header is 68
+// bytes longer: 140 + 88 × 20 = 1900 bytes, keystore.MaxSecretSize.
+const CapacityV2 = 88
 
 func init() {
 	if headerLen+Capacity*entryLen > keystore.MaxSecretSize || headerLenV2+CapacityV2*entryLen > keystore.MaxSecretSize {
@@ -99,6 +106,12 @@ type Item struct {
 	Seed    []byte
 	// Identity is the did:warded identifier's 32 bytes (version 2 only).
 	Identity []byte
+	// Event is the 32 bytes of the event_id of the last key event of the
+	// identity known when Seed was put in the owner item, or since, and
+	// Sequence its sequence (version 2 only). Event is empty in a candidate
+	// item: Promote fills it in.
+	Event    []byte
+	Sequence uint32
 	LogHead  []byte
 	LogLen   uint32
 	Revoked  []RevokedID
@@ -122,6 +135,36 @@ func (it Item) IdentityDID() string {
 		return ""
 	}
 	return identity.DIDWardedPrefix + hex.EncodeToString(it.Identity)
+}
+
+// EventIn reports whether k holds the key event that a version 2 item
+// records. If not, k is older than the item: it misses at least the rotation
+// that made it, whether that one replaced the key or kept it.
+func (it Item) EventIn(k *KEL) bool {
+	return len(it.Event) == eventLen && slices.ContainsFunc(k.Events, func(ev Event) bool {
+		b, ok := eventBytes(ev.ID)
+		return ok && bytes.Equal(b, it.Event) && ev.Sequence == int64(it.Sequence)
+	})
+}
+
+// eventBytes returns the 32 bytes of an event_id "sha256:<64 hex>".
+func eventBytes(id string) ([]byte, bool) {
+	h, ok := strings.CutPrefix(id, "sha256:")
+	if !ok || strings.ToLower(h) != h {
+		return nil, false
+	}
+	b, err := hex.DecodeString(h)
+	return b, err == nil && len(b) == eventLen
+}
+
+// withEvent returns the item with ev recorded as its last key event.
+func (it Item) withEvent(ev Event) (Item, error) {
+	b, ok := eventBytes(ev.ID)
+	if it.version() != itemVersionV2 || !ok || ev.Sequence < 0 || ev.Sequence > math.MaxUint32 {
+		return Item{}, errors.New("ownerkey: not a key event of the owner item")
+	}
+	it.Event, it.Sequence = b, uint32(ev.Sequence)
+	return it, nil
 }
 
 // IdentityBytes returns the 32 bytes of a did:warded identifier.
@@ -156,7 +199,8 @@ func PrefixOf(id string) ([prefixLen]byte, bool) {
 func (it Item) Encode() ([]byte, error) {
 	v := it.version()
 	if len(it.Seed) != ed25519.SeedSize || len(it.LogHead) != 32 || v != itemVersion && v != itemVersionV2 ||
-		v == itemVersionV2 && len(it.Identity) != identityLen {
+		v == itemVersionV2 && (len(it.Identity) != identityLen || len(it.Event) != 0 && len(it.Event) != eventLen ||
+			len(it.Event) == 0 && it.Sequence != 0) {
 		return nil, errors.New("ownerkey: invalid item")
 	}
 	if c := CapacityOf(v); len(it.Revoked) > c {
@@ -167,6 +211,12 @@ func (it Item) Encode() ([]byte, error) {
 	b = append(b, it.Seed...)
 	if v == itemVersionV2 {
 		b = append(b, it.Identity...)
+		if len(it.Event) == 0 {
+			b = append(b, make([]byte, eventLen)...)
+		} else {
+			b = append(b, it.Event...)
+		}
+		b = binary.BigEndian.AppendUint32(b, it.Sequence)
 	}
 	b = append(b, it.LogHead...)
 	b = binary.BigEndian.AppendUint32(b, it.LogLen)
@@ -205,8 +255,9 @@ func decodeV1(b []byte) (Item, error) {
 	return decodeTail(it, b, off, Capacity)
 }
 
-// decodeV2 parses a version 2 item: in order, the length is 104 + 20·n,
-// the version is 2, the flags are 0 and n ≤ CapacityV2.
+// decodeV2 parses a version 2 item: in order, the length is 140 + 20·n,
+// the version is 2, the flags are 0, an item without an event has sequence
+// 0, and n ≤ CapacityV2.
 func decodeV2(b []byte) (Item, error) {
 	if len(b) < headerLenV2 || b[0] != itemVersionV2 || b[1] != 0 {
 		return Item{}, ErrCorrupt
@@ -216,9 +267,19 @@ func decodeV2(b []byte) (Item, error) {
 		Version:  itemVersionV2,
 		Seed:     bytes.Clone(b[2:off]),
 		Identity: bytes.Clone(b[off : off+identityLen]),
-		LogHead:  bytes.Clone(b[off+identityLen : off+identityLen+32]),
 	}
-	return decodeTail(it, b, off+identityLen+32, CapacityV2)
+	off += identityLen
+	event := b[off : off+eventLen]
+	off += eventLen
+	it.Sequence = binary.BigEndian.Uint32(b[off:])
+	off += 4
+	if !bytes.Equal(event, make([]byte, eventLen)) {
+		it.Event = bytes.Clone(event)
+	} else if it.Sequence != 0 {
+		return Item{}, ErrCorrupt
+	}
+	it.LogHead = bytes.Clone(b[off : off+32])
+	return decodeTail(it, b, off+32, CapacityV2)
 }
 
 // decodeTail reads log_len, n and the revoked entries from off.

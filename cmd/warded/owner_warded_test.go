@@ -216,7 +216,7 @@ func TestWardedOwnerHardRotation(t *testing.T) {
 	show := h.must(cmdOwner, []string{"show"})
 	outs.WriteString(show.out)
 	if !strings.Contains(show.out, "Recovery:              2 of 3 codes, not on this computer") ||
-		!strings.Contains(show.out, "Unexpired permissions: 1 of 89") {
+		!strings.Contains(show.out, "Unexpired permissions: 1 of 88") {
 		t.Fatalf("show:\n%s", show.out)
 	}
 

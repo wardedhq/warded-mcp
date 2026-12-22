@@ -777,21 +777,28 @@ func (o *Owner) statusCounts(snap *authstore.Snapshot) func([]byte) bool {
 }
 
 // CheckWarded is the preflight W2–W5 of a did:warded owner o before it
-// signs: the item is a version 2 item of the pinned owner (W2); the
-// signing log is at or ahead of the item's head, which is moved forward
-// (W3, Sync); the owner's key events are VALID, unforked and living (W4);
-// the item's op key is the current key (W5). It returns the owner's key
-// event log.
+// signs: the item is a version 2 item of the pinned owner (W2); the key
+// events hold the one the item records (ErrLogBehind), and the signing log
+// is at or ahead of the item's head, which is moved forward (W3, Sync); the
+// owner's key events are VALID, unforked and living (W4); the item's op key
+// is the current key (W5). It returns the owner's key event log.
+//
+// Key events later than the one the item records, with the same current key,
+// are a rotation that kept the key (the keychain was restored from a backup):
+// the item records the last one from then on.
 func CheckWarded(snap *authstore.Snapshot, o *Owner, now int64) (*KEL, error) {
 	if !o.Warded() || o.issuer != snap.Owner() {
 		return nil, ErrOwnerItem
 	}
-	if err := o.Sync(snap, now); err != nil {
-		return nil, err
-	}
 	k, err := HeldKEL(snap, o.issuer)
 	if err != nil {
 		return nil, &KELError{Code: "unreadable"}
+	}
+	if !o.item.EventIn(k) {
+		return nil, ErrLogBehind
+	}
+	if err := o.Sync(snap, now); err != nil {
+		return nil, err
 	}
 	if err := k.Check(); err != nil {
 		return nil, err
@@ -799,11 +806,20 @@ func CheckWarded(snap *authstore.Snapshot, o *Owner, now int64) (*KEL, error) {
 	if k.Current() != o.keyDID {
 		return nil, ErrKeyNotCurrent
 	}
+	if tip := k.Tip(); tip.Sequence != int64(o.item.Sequence) {
+		if err := o.RecordEvent(tip); err != nil {
+			return nil, err
+		}
+		if err := o.save(); err != nil {
+			return nil, err
+		}
+	}
 	return k, nil
 }
 
 // NewItemV2 returns a version 2 item of the identity x with op key seed,
-// chained to the signing log at head and n, with the revoked entries rs.
+// chained to the signing log at head and n, with the revoked entries rs. It
+// records no key event: it is a candidate, whose event Promote records.
 func NewItemV2(x string, seed, head []byte, n uint32, rs []RevokedID) (Item, error) {
 	id, ok := IdentityBytes(x)
 	if !ok || len(seed) != ed25519.SeedSize || len(head) != 32 {
@@ -854,14 +870,24 @@ func WriteItem(ss keystore.SecretStore, it Item) error {
 	return nil
 }
 
-// Promote makes it, the item of a ceremony whose event is committed, the
+// Promote makes it, the item of a ceremony whose event ev is committed, the
 // owner item in main, which destroys the previous key, then deletes the
-// candidate in next. The caller passes the item it checked: what next
+// candidate in next. The new item records ev: the key and the event that
+// makes it current are written together, so no crash leaves one without the
+// other, and until then the item that is there records an event that the
+// database holds too. The caller passes the item it checked: what next
 // holds by now is not trusted. Running it again after a crash is harmless:
 // the candidate goes last, so until then it still holds the key.
-func Promote(main, next keystore.SecretStore, it Item) (*Owner, error) {
+func Promote(main, next keystore.SecretStore, it Item, ev Event) (*Owner, error) {
 	if it.version() != itemVersionV2 {
 		return nil, ErrCorrupt
+	}
+	if ev.Key != KeyOf(it) {
+		return nil, ErrKeyNotCurrent
+	}
+	it, err := it.withEvent(ev)
+	if err != nil {
+		return nil, err
 	}
 	if err := WriteItem(main, it); err != nil {
 		return nil, err

@@ -369,8 +369,8 @@ Set `WARDED_HOME` to use another directory. Contents:
   to the people who hold the revoked permissions or agreements
 - `data/owner-kel.json`: with a `did:warded` owner held here, its key
   events, rewritten after every rotation, to give to the people who hold
-  its permissions (keep a copy elsewhere: the identity cannot be recovered
-  without them)
+  its permissions (keep a copy of the latest one elsewhere: the identity
+  cannot be recovered without them, and an older copy is refused)
 - `data/owner.lock`: with per-agent permissions, lets one command at a time
   use the owner identity
 

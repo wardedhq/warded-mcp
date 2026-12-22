@@ -69,11 +69,6 @@ func hasEvent(k *ownerkey.KEL, id string) bool {
 	return k != nil && slices.ContainsFunc(k.Events, func(ev ownerkey.Event) bool { return ev.ID == id })
 }
 
-// hasKey reports whether an event of k introduces key.
-func hasKey(k *ownerkey.KEL, key string) bool {
-	return slices.ContainsFunc(k.Events, func(ev ownerkey.Event) bool { return ev.Key == key })
-}
-
 // readKELFile returns the key events of x in the owner-kel.json of dataDir:
 // a log of x alone, with no gap and with every event checked (it may
 // fork). It returns nil for anything else (no file, a damaged one, one of
@@ -129,7 +124,7 @@ func ReplacedOwnerUsable(ss keystore.SecretStore, dataDir, x string, envs [][]by
 		return false, nil
 	}
 	k, err := mergeKEL(x, envs, envelopes(readKELFile(dataDir, x)))
-	return err == nil && k.Check() == nil && k.Current() == ownerkey.KeyOf(it), nil
+	return err == nil && k.Check() == nil && it.EventIn(k) && k.Current() == ownerkey.KeyOf(it), nil
 }
 
 // checkKELFile refuses to go on when owner-kel.json holds key events of the
@@ -259,10 +254,10 @@ func syncDir(dir string) error {
 }
 
 // databaseBehind returns why the database is known to be older than what
-// this computer keeps beside it, or nil: the owner item in the keychain has
-// a key that no key event of the database knows, or its current key with a
-// newer signing-log head, or owner-kel.json holds key events that the
-// database lacks. Such a database cannot tell what became of a ceremony, so
+// this computer keeps beside it, or nil: the owner item in the keychain
+// records a key event that the database lacks (a rotation that kept the key
+// included), or has its current key with a newer signing-log head, or
+// owner-kel.json holds key events that the database lacks. Such a database cannot tell what became of a ceremony, so
 // nothing is finished or discarded on its word. (An item with an earlier
 // key of the identity proves nothing: `owner recover` replaces it.)
 func (e *Env) databaseBehind(snap *authstore.Snapshot) error {
@@ -276,8 +271,7 @@ func (e *Env) databaseBehind(snap *authstore.Snapshot) error {
 	}
 	ss := e.ownerSecret()
 	if it, err := ownerkey.OpenItem(ss); err == nil && it.IdentityDID() == x {
-		key := ownerkey.KeyOf(it)
-		if !hasKey(k, key) || key == k.Current() && ownerkey.Load(ss, it).CheckLog(snap) != nil {
+		if !it.EventIn(k) || ownerkey.KeyOf(it) == k.Current() && ownerkey.Load(ss, it).CheckLog(snap) != nil {
 			return errLogBehindWarded
 		}
 	}

@@ -213,7 +213,7 @@ func (o *Owner) Capacity() int { return o.item.Capacity() }
 func (o *Owner) Item() Item {
 	it := o.item
 	it.Seed = nil // never handed out
-	it.LogHead = bytes.Clone(it.LogHead)
+	it.Event, it.LogHead = bytes.Clone(it.Event), bytes.Clone(it.LogHead)
 	it.Revoked = slices.Clone(it.Revoked)
 	return it
 }
@@ -222,7 +222,9 @@ func (o *Owner) Item() Item {
 //   - same head: nothing to do;
 //   - the database is ahead, chained from the keychain head (a command
 //     crashed after its commit): the keychain head is moved forward;
-//   - otherwise (the database is behind or diverges): ErrLogBehind.
+//   - otherwise (the database is behind or diverges): ErrLogBehind. So it is
+//     when the database, of which a did:warded o is the owner, lacks the key
+//     event that the item records.
 //
 // It also adds the revoked ids the database records to the keychain item
 // (a command may have crashed between the two writes).
@@ -242,10 +244,13 @@ func (o *Owner) Sync(snap *authstore.Snapshot, now int64) error {
 
 // CheckLog reports, without changing anything, whether the database's
 // signing log is at or ahead of the keychain's (nil) or behind or diverging
-// from it (ErrLogBehind).
+// from it (ErrLogBehind), its key events included (Sync).
 func (o *Owner) CheckLog(snap *authstore.Snapshot) error { return o.checkLog(snap) }
 
 func (o *Owner) checkLog(snap *authstore.Snapshot) error {
+	if o.missesEvent(snap) {
+		return ErrLogBehind
+	}
 	h := o.item.LogHead
 	log := snap.Log
 	if len(log) == 0 {
@@ -263,6 +268,34 @@ func (o *Owner) checkLog(snap *authstore.Snapshot) error {
 		}
 	}
 	return ErrLogBehind
+}
+
+// missesEvent reports whether the database, of which o is the did:warded
+// owner held here, lacks the key event that the item records.
+func (o *Owner) missesEvent(snap *authstore.Snapshot) bool {
+	if len(o.item.Event) == 0 || snap.Owner() != o.issuer || snap.OwnerMode() != authstore.OwnerModeWarded {
+		return false
+	}
+	return !slices.ContainsFunc(snap.KeyEventsOf(o.issuer), func(k authstore.KeyEvent) bool {
+		b, ok := eventBytes(k.ID)
+		return ok && bytes.Equal(b, o.item.Event)
+	})
+}
+
+// RecordEvent records ev, the current state of the owner whose key is the
+// one of the item, as the last key event of the item. The next write of the
+// item stores it. Call it only for an event that the database holds, or that
+// the next Commit stores.
+func (o *Owner) RecordEvent(ev Event) error {
+	if ev.Key != o.keyDID {
+		return ErrKeyNotCurrent
+	}
+	it, err := o.item.withEvent(ev)
+	if err != nil {
+		return err
+	}
+	o.item = it
+	return nil
 }
 
 // Adopt makes the next Commit start the (empty) database log with an adopt

@@ -214,7 +214,11 @@ func committed(snap *authstore.Snapshot, cand ownerkey.Item) bool {
 // and found committed, becomes the owner item, which destroys the previous
 // key; then the files that follow the owner are rewritten.
 func (e *Env) promote(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot, cand ownerkey.Item) error {
-	o, err := ownerkey.Promote(e.ownerSecret(), e.nextSecret(), cand)
+	k, err := ownerkey.HeldKEL(snap, cand.IdentityDID())
+	if err != nil {
+		return fmt.Errorf("finish the owner ceremony: %w", err)
+	}
+	o, err := ownerkey.Promote(e.ownerSecret(), e.nextSecret(), cand, k.Tip())
 	if err != nil {
 		return fmt.Errorf("finish the owner ceremony: %w", err)
 	}
@@ -223,10 +227,7 @@ func (e *Env) promote(ctx context.Context, as *authstore.Store, snap *authstore.
 	}
 	e.printf("Finished an owner ceremony that was interrupted after it was recorded: the key in your keychain is the "+
 		"current key of %s, and the recovery codes the ceremony showed are the ones that count.\n", o.Issuer())
-	k, err := ownerkey.HeldKEL(snap, o.Issuer())
-	if err == nil {
-		err = e.checkKELFile(k)
-	}
+	err = e.checkKELFile(k)
 	if err == nil {
 		err = e.repairKEL(k)
 	}

@@ -251,7 +251,11 @@ func (e *Env) promoteAfter(ctx context.Context, as *authstore.Store, x string, c
 	if err != nil {
 		return nil, explainTamper(err)
 	}
-	o, err := ownerkey.Promote(e.ownerSecret(), e.nextSecret(), cand)
+	k, err := ownerkey.HeldKEL(snap, x)
+	if err != nil {
+		return nil, err
+	}
+	o, err := ownerkey.Promote(e.ownerSecret(), e.nextSecret(), cand, k.Tip())
 	if err != nil {
 		return nil, fmt.Errorf("the ceremony is recorded, but the keychain could not be updated (%w); the next owner "+
 			"command finishes it. Keep every recovery code until then", err)
@@ -296,12 +300,13 @@ func (e *Env) reuseWarded(ctx context.Context, as *authstore.Store, snap *authst
 	if err := k.Check(); err != nil { // U1, U2
 		return e.refuseKEL(k, err, old != x, from)
 	}
-	switch key := ownerkey.KeyOf(it); { // U3
-	case !hasKey(k, key):
-		return notCurrentError{fmt.Sprintf("the key events of %s given here are older than the key in your keychain: "+
-			"they end at state %d (%s), and none of them has that key. Give your latest %s with --kel FILE; nothing was "+
-			"changed", x, k.Tip().Sequence, from, KELFile)}
-	case k.Current() != key:
+	switch { // U3
+	case !it.EventIn(k):
+		return notCurrentError{fmt.Sprintf("the key events of %s given here are older than your keychain: they end at "+
+			"state %d (%s) and lack the event of state %d, which your keychain records with your key. Give your latest %s "+
+			"with --kel FILE. If no copy of it is left, this identity cannot go on: `warded reset --forget-owner`, then "+
+			"create a new one. Nothing was changed", x, k.Tip().Sequence, from, it.Sequence, KELFile)}
+	case k.Current() != ownerkey.KeyOf(it):
 		return notCurrentError{fmt.Sprintf("the key in your keychain is not the current key of %s (the keychain was "+
 			"restored from a backup, or the identity was rotated elsewhere); nothing was changed. Take control of it "+
 			"again with your recovery codes: `warded owner recover --kel %s`", x, from)}
@@ -312,9 +317,6 @@ func (e *Env) reuseWarded(ctx context.Context, as *authstore.Store, snap *authst
 	}
 	e.printf("An owner identity from an earlier install is in your keychain (%s, state %d, %d revoked permissions).\n",
 		x, k.Tip().Sequence, len(it.Revoked))
-	e.printf("Its key events end at state %d. If you changed only its recovery codes since then (`warded owner rotate "+
-		"--keep-key`), this computer cannot tell: stop here, and give your latest %s with --kel FILE.\n",
-		k.Tip().Sequence, KELFile)
 	e.println("Reuse it? Its revoked permissions stay revoked.")
 	if replace && old != "" {
 		body := fmt.Sprintf("Make %s, kept in your keychain, the owner of this gateway instead of %s? The permissions %s "+
@@ -329,6 +331,9 @@ func (e *Env) reuseWarded(ctx context.Context, as *authstore.Store, snap *authst
 		o.Adopt()
 	} else if err := o.Sync(snap, e.now().Unix()); err != nil {
 		return errLogBehindWarded
+	}
+	if err := o.RecordEvent(k.Tip()); err != nil {
+		return err
 	}
 	if err := authstore.Enable(ctx, e.Store); err != nil {
 		return err
@@ -1216,13 +1221,13 @@ func (e *Env) replacedItem(snap *authstore.Snapshot, k *ownerkey.KEL) (*ownerkey
 	}
 	o, key := ownerkey.Load(ss, it), ownerkey.KeyOf(it)
 	switch {
-	case !hasKey(k, key):
-		// A rotation that these key events do not show made that key.
-		return nil, notCurrentError{fmt.Sprintf("the key events known here are older than the key in your keychain: they "+
-			"end at state %d, and none of them has that key (this computer's files were probably restored from a "+
-			"backup). Another rotation from that state would fork your identity, so nothing was signed. Give your latest "+
+	case !it.EventIn(k):
+		// They miss a rotation made with this keychain.
+		return nil, notCurrentError{fmt.Sprintf("the key events known here are older than your keychain: they end at "+
+			"state %d and lack the event of state %d, which your keychain records with your key (this computer's files "+
+			"were probably restored from a backup). Another rotation from that state would fork your identity, so nothing was signed. Give your latest "+
 			"%s with --kel FILE. If no copy of it is left, this identity cannot go on: `warded reset --forget-owner`, then "+
-			"create a new one", k.Tip().Sequence, KELFile)}
+			"create a new one", k.Tip().Sequence, it.Sequence, KELFile)}
 	case key != k.Current():
 		return o, nil
 	}

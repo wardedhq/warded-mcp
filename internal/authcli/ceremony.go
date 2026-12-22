@@ -1347,11 +1347,19 @@ func pendingMigration(snap *authstore.Snapshot) (migrationMarker, bool) {
 	return m, m.Head == hex.EncodeToString(head)
 }
 
-// pendingRevocation is the value of authstore.SettingPendingRevocation
-// (JSON): the status and the name of its file in the statuses folder.
-type pendingRevocation struct {
-	Status string `json:"status"`
-	File   string `json:"file"`
+// RevocationPath returns where the revocation status of a replaced owner is
+// written: file, in the statuses folder beside the data directory.
+func RevocationPath(dataDir, file string) string {
+	return filepath.Join(filepath.Dir(dataDir), "statuses", filepath.Base(file))
+}
+
+// WriteRevocation writes the revocation status of a replaced owner to path
+// (RevocationPath).
+func WriteRevocation(path string, status []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return writeFileAtomic(path, status)
 }
 
 // releaseRevocation writes the revocation status of the owner that `owner
@@ -1363,17 +1371,12 @@ func (e *Env) releaseRevocation(ctx context.Context, as *authstore.Store, snap *
 	if !ok {
 		return snap, nil
 	}
-	var p pendingRevocation
+	var p authstore.PendingRevocation
 	_ = json.Unmarshal([]byte(b), &p)
 	i := slices.IndexFunc(snap.Statuses, func(s authstore.Status) bool { return s.ID == p.Status })
 	if i >= 0 { // else everything it revokes ended long ago (PruneExpired)
-		dir := filepath.Join(filepath.Dir(e.DataDir), "statuses")
-		path := filepath.Join(dir, filepath.Base(p.File))
-		err := os.MkdirAll(dir, 0o700)
-		if err == nil {
-			err = writeFileAtomic(path, snap.Statuses[i].Bytes)
-		}
-		if err != nil {
+		path := RevocationPath(e.DataDir, p.File)
+		if err := WriteRevocation(path, snap.Statuses[i].Bytes); err != nil {
 			e.printf("The revocation status of the old owner could not be written (%v). It is stored here: the next owner "+
 				"command writes it.\n", err)
 			return snap, nil
@@ -1736,7 +1739,7 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 			}
 		}
 		if len(revokeIDs) > 0 {
-			rb, err := json.Marshal(pendingRevocation{Status: revocation.ID,
+			rb, err := json.Marshal(authstore.PendingRevocation{Status: revocation.ID,
 				File: "revocation-old-owner-" + now.Format("20060102T150405Z") + ".json"})
 			if err != nil {
 				return err

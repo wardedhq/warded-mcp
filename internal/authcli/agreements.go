@@ -459,7 +459,13 @@ func (e *Env) consentOf(snap *authstore.Snapshot, versionID, actor string, now i
 		signedAt int64
 		id, text string
 	}
-	judge, revoked := newKeyJudge(snap), revokedIDs(snap)
+	judges, revoked := map[string]keyJudge{}, revokedIDs(snap)
+	judge := func(x string) keyJudge {
+		if _, ok := judges[x]; !ok {
+			judges[x] = newKeyJudgeOf(snap, x)
+		}
+		return judges[x]
+	}
 	var best *held
 	for _, c := range snap.Consents {
 		if c.VersionID != versionID {
@@ -471,7 +477,7 @@ func (e *Env) consentOf(snap *authstore.Snapshot, versionID, actor string, now i
 		}
 		h := held{id: c.ID}
 		h.signedAt, _ = authstore.UnixTime(strMember(p, "signed_at"))
-		h.rank, h.text = e.consentText(snap, c, strMember(p, "authority"), judge, revoked, now)
+		h.rank, h.text = e.consentText(snap, c, actor, strMember(p, "authority"), judge, revoked, now)
 		if best == nil || cmp.Or(cmp.Compare(h.rank, best.rank), cmp.Compare(best.signedAt, h.signedAt),
 			cmp.Compare(best.id, h.id)) < 0 {
 			best = &h
@@ -483,11 +489,15 @@ func (e *Env) consentOf(snap *authstore.Snapshot, versionID, actor string, now i
 	return best.text
 }
 
-// consentText describes the consent c, made through the delegation via, for
-// consentOf.
-func (e *Env) consentText(snap *authstore.Snapshot, c authstore.Consent, via string, judge keyJudge, revoked map[string]bool,
-	now int64) (rank int, text string) {
+// consentText describes, for consentOf, the consent c of actor: signed by
+// actor itself, or made through the delegation via. judge returns the judge
+// of the keys of an identity.
+func (e *Env) consentText(snap *authstore.Snapshot, c authstore.Consent, actor, via string, judge func(string) keyJudge,
+	revoked map[string]bool, now int64) (rank int, text string) {
 	if via == "" {
+		if code := judge(actor).consentCode(c.Bytes); code != "" {
+			return 1, "consented: " + consentNotCounting(code, actor == snap.Owner())
+		}
 		return 0, "consented"
 	}
 	chain, err := gate.ConsentChain(snap, c)
@@ -502,16 +512,28 @@ func (e *Env) consentText(snap *authstore.Snapshot, c authstore.Consent, via str
 	if revoked[leaf.ID] {
 		return 2, "consent by " + who + ": revoked"
 	}
-	if leaf.Issuer == judge.x {
-		if code := judge.code(authstore.LogDelegation, leaf.Bytes); code != "" {
-			return 1, "consent by " + who + ": DOES NOT COUNT ANY MORE: " + notCounting(code, 1)
-		}
+	if code := judge(leaf.Issuer).code(authstore.LogDelegation, leaf.Bytes); code != "" {
+		return 1, "consent by " + who + ": " + consentNotCounting(code, leaf.Issuer == snap.Owner())
 	}
 	end := e.ends(unixTime(leaf.NotAfter))
 	if leaf.NotAfter < now {
 		return 1, "consent by " + who + ", ended " + e.clock(unixTime(leaf.NotAfter))
 	}
 	return 0, "consent by " + who + ", " + end
+}
+
+// consentNotCounting says why a consent does not count, with the code of the
+// key behind it: a key of the owner, or of another participant.
+func consentNotCounting(code string, owner bool) string {
+	switch {
+	case !owner && code == keylog.EKELDuplicity:
+		return "DOES NOT COUNT ANY MORE: the key events of its signer fork"
+	case !owner && code == keylog.EKELMissing:
+		return "DOES NOT COUNT: the key events of its signer are missing here"
+	case code == keylog.EKeyCompromised || code == keylog.EKELDuplicity:
+		return "DOES NOT COUNT ANY MORE: " + notCounting(code, 1)
+	}
+	return "DOES NOT COUNT: " + notCounting(code, 1)
 }
 
 // AgreementRemove runs `warded agreement remove A`.

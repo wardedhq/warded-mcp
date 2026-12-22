@@ -624,12 +624,18 @@ refused calls: they all ran.
   lost, and the identity with them. `warded owner kel export --out FILE`
   writes them to both files. That holds too for a rotatable owner that you
   replaced by an external one (`owner init --did DID --replace`, which
-  writes the file first): its key stays in the keychain, and
-  `owner init --warded --replace` makes it your owner again. When the
-  database cannot be read, reset warns
-  that it cannot tell. `--forget-owner` deletes `owner-key`,
+  writes the file first) while its key is in the keychain, which reset reads
+  in that case only: `owner init --warded --replace` makes it your owner
+  again. If the keychain cannot be read, reset keeps the key events too. If
+  the key is gone, reset only warns, since the recovery codes still need
+  those events, and names the commands that save them. When the database
+  cannot be read, reset warns that it cannot tell. `--forget-owner` deletes `owner-key`,
   `owner-key-next` and `owner-kel.json`: only the recovery codes and a copy
   of `owner-kel.json` can bring the identity back (`warded owner recover`).
+- When `owner migrate --revoke-old` could not write its revocation status to
+  the `statuses` folder, `warded status` says so, and `warded reset` writes
+  it before it deletes anything. If it cannot, it deletes nothing: the key
+  that signed the status is gone.
 - A build without rotatable owners reads the keychain item of one as
   corrupt and signs nothing with it.
 

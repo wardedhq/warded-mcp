@@ -360,7 +360,7 @@ func cmdReset(ctx context.Context, c *cli, args []string) error {
 		fmt.Fprintf(c.out, "  %s\n", f)
 	}
 	fmt.Fprintf(c.out, "  the master key of this data directory in %s\n", ks.Backend())
-	agents, reuse, err := c.resetAuthority(ctx, p, used, forgetOwner)
+	ra, err := c.resetAuthority(ctx, p, used, forgetOwner)
 	if err != nil {
 		return err
 	}
@@ -389,6 +389,15 @@ func cmdReset(ctx context.Context, c *cli, args []string) error {
 	if err := c.expectTyped(`Type "delete everything" to confirm: `, "delete everything"); err != nil {
 		return err
 	}
+	if ra.revocation != nil {
+		if err := authcli.WriteRevocation(ra.revocationPath, ra.revocation); err != nil {
+			return fmt.Errorf("the revocation of the permissions of your previous owner could not be written to %s (%w), and "+
+				"only this database holds it: make that folder writable, then run this command again; %w", ra.revocationPath,
+				err, errNothingDeleted)
+		}
+		fmt.Fprintf(c.out, "Revocation status of the old owner: %s; give it to everyone who holds its permissions.\n",
+			ra.revocationPath)
+	}
 	if keepLegacy {
 		if err := c.openKeyStore(keystore.LegacyBackupAccount).Store(legacy); err != nil {
 			return fmt.Errorf("could not keep a copy of the shared key (%w); nothing was deleted", err)
@@ -404,15 +413,19 @@ func cmdReset(ctx context.Context, c *cli, args []string) error {
 		errs = append(errs, fmt.Errorf("delete master key: %w", err))
 	}
 	if used || forgetOwner {
-		errs = append(errs, authcli.DeleteAgentItems(c.secretFor, p.DataDir, p.IsPlatformDefault(), agents, forgetOwner)...)
+		errs = append(errs, authcli.DeleteAgentItems(c.secretFor, p.DataDir, p.IsPlatformDefault(), ra.agents, forgetOwner)...)
 	}
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
 	fmt.Fprintln(c.out, "Deleted. Run 'warded setup' to start over.")
-	if reuse != "" {
+	switch {
+	case ra.reuse != "":
 		fmt.Fprintf(c.out, "Your owner identity stays in your keychain: the next '%s' offers to reuse it, "+
-			"so that the permissions it revoked stay revoked ('warded reset --forget-owner' deletes it).\n", reuse)
+			"so that the permissions it revoked stay revoked ('warded reset --forget-owner' deletes it).\n", ra.reuse)
+	case ra.unknown != "":
+		fmt.Fprintf(c.out, "Your keychain could not be read. If it still holds the key of %s, your earlier owner identity, "+
+			"the next 'warded owner init --warded' offers to reuse it ('warded reset --forget-owner' deletes it).\n", ra.unknown)
 	}
 	return nil
 }
@@ -434,27 +447,62 @@ var errResetLastCopy = errors.New("the database that this command deletes holds 
 // computer that an external one replaced: its key is still in the keychain,
 // but `owner kel export` writes the key events of the present owner only.
 func errResetLastCopyOf(x string) error {
-	return fmt.Errorf("the database that this command deletes holds the only copy of key events of %s, your earlier owner "+
-		"identity, whose key is still in your keychain (%s lacks them): without them, neither that key nor its recovery "+
-		"codes can be used. Run `warded owner init --warded --replace` first, which makes it your owner again and writes "+
-		"that file (or `warded reset --forget-owner`, which deletes that identity too); %w", x, authcli.KELFile,
+	return fmt.Errorf("the database that this command deletes holds key events of %s, your earlier owner identity, whose "+
+		"key is still in your keychain, and %s lacks them: without them, neither that key nor its recovery codes can be "+
+		"used. Run `warded owner init --warded --replace` first, which makes it your owner again and writes that file, "+
+		"or, to write them to another file, %s (or `warded reset --forget-owner`, which deletes that identity too); %w",
+		x, authcli.KELFile, exportEarlier(x), errNothingDeleted)
+}
+
+// errResetUnknownKey is errResetLastCopyOf when the keychain cannot tell
+// whether it still holds the key of x.
+func errResetUnknownKey(x string, err error) error {
+	return fmt.Errorf("the database that this command deletes holds key events of %s, your earlier owner identity, and %s "+
+		"lacks them. Its key may still be in your keychain, which could not be read (%w), and would be of no use without "+
+		"them. Unlock your keychain, then run this command again, or first write them to another file: %s (or `warded "+
+		"reset --forget-owner`, which deletes that identity too); %w", x, authcli.KELFile, err, exportEarlier(x),
 		errNothingDeleted)
+}
+
+// exportEarlier names the commands that write the key events of x, an
+// earlier owner, to a file. They need neither its key nor the keychain.
+func exportEarlier(x string) string {
+	return fmt.Sprintf("`warded owner init --did %s --replace`, then `warded owner kel export --out FILE`", x)
 }
 
 var errNothingDeleted = errors.New("nothing was deleted")
 
+// resetAuth is what reset does about the per-agent permissions.
+type resetAuth struct {
+	agents []string // whose keys are deleted
+	// reuse is the command that offers to reuse the owner identity that stays
+	// in the keychain, "" when none is known to stay there.
+	reuse string
+	// unknown is an earlier owner identity whose key may stay in a keychain
+	// that could not be read, "" for none.
+	unknown string
+	// revocation is the status of a replaced owner that only the database
+	// holds, written to revocationPath before anything is deleted (nil: none).
+	revocation     []byte
+	revocationPath string
+}
+
 // resetAuthority lists, and prints, what reset deletes of the per-agent
 // permissions: the agent keys and their folder, and the owner identity
 // with --forget-owner. The owner identity is kept otherwise, so that its
-// revoked permissions stay revoked; reset never loads it. reuse is the
-// command that then offers to reuse it ("": none is kept). It returns an
-// error when the database must not be deleted yet. An install that never
-// used per-agent permissions (used is false): reset reads nothing more and
-// prints nothing more than before.
-func (c *cli) resetAuthority(ctx context.Context, p paths.Paths, used, forgetOwner bool) (agents []string, reuse string,
-	err error) {
+// revoked permissions stay revoked. Reset does not load it, except when
+// another owner replaced it: nothing but the item then tells whether its key
+// is still there. It returns an error when the database must not be deleted
+// yet. An install that never used per-agent permissions (used is false):
+// reset reads nothing more and prints nothing more than before.
+func (c *cli) resetAuthority(ctx context.Context, p paths.Paths, used, forgetOwner bool) (ra resetAuth, err error) {
+	// Opened only when used: other installs never touch it.
+	ownerItem := func() keystore.SecretStore {
+		return c.secretFor(keystore.OwnerAccountFor(p.DataDir, p.IsPlatformDefault()))
+	}
 	if used {
-		agents = agentkey.LeavesNames(p.DataDir)
+		lost := "" // an earlier owner without its key, whose key events are lost
+		ra.agents = agentkey.LeavesNames(p.DataDir)
 		// Best effort: an unreadable database lists no more agents (their
 		// keys are then left in the credential store).
 		read := func() error {
@@ -471,9 +519,16 @@ func (c *cli) resetAuthority(ctx context.Context, p paths.Paths, used, forgetOwn
 			if err != nil {
 				return err
 			}
-			agents = append(agents, names...)
+			ra.agents = append(ra.agents, names...)
 			if local {
-				reuse = "warded owner init"
+				ra.reuse = "warded owner init"
+			}
+			file, status, err := authstore.UnwrittenRevocation(ctx, e.st.DB)
+			if err != nil {
+				return err
+			}
+			if status != nil {
+				ra.revocation, ra.revocationPath = status, authcli.RevocationPath(p.DataDir, file)
 			}
 			pending, err := authstore.RotationPending(ctx, e.st.DB)
 			if err != nil {
@@ -486,45 +541,73 @@ func (c *cli) resetAuthority(ctx context.Context, p paths.Paths, used, forgetOwn
 			if err != nil || x == "" || pinned && !local { // the last: its key is held elsewhere
 				return err
 			}
-			reuse = "warded owner init --warded"
-			switch {
-			case forgetOwner || !authcli.KELFileLacks(p.DataDir, x, events):
+			if forgetOwner {
 				return nil
-			case pinned:
-				return errResetLastCopy
 			}
-			return errResetLastCopyOf(x)
+			lacks := authcli.KELFileLacks(p.DataDir, x, events)
+			if pinned {
+				ra.reuse = "warded owner init --warded"
+				if lacks {
+					return errResetLastCopy
+				}
+				return nil
+			}
+			usable, kerr := authcli.ReplacedOwnerUsable(ownerItem(), p.DataDir, x, events)
+			switch {
+			case kerr != nil && lacks:
+				return errResetUnknownKey(x, kerr)
+			case kerr != nil:
+				ra.unknown = x
+			case usable && lacks:
+				return errResetLastCopyOf(x)
+			case usable:
+				ra.reuse = "warded owner init --warded"
+			case lacks:
+				lost = x
+			}
+			return nil
 		}
 		switch err := read(); {
 		case errors.Is(err, errResetPending) || errors.Is(err, errResetLastCopy) || errors.Is(err, errNothingDeleted):
-			return nil, "", err
-		case err != nil && fileExists(p.DB()) && !forgetOwner:
-			fmt.Fprintf(c.out, "  WARNING: the database cannot be read (%v). If you created your owner identity with "+
-				"--warded,\n  the last key events that %s lacks, if any, are lost with it: keep your recovery codes\n",
-				err, authcli.KELPath(p.DataDir))
+			return resetAuth{}, err
+		case err != nil && fileExists(p.DB()):
+			fmt.Fprintf(c.out, "  WARNING: the database cannot be read (%v).\n", err)
+			if !forgetOwner {
+				fmt.Fprintf(c.out, "  If you created your owner identity with --warded, the last key events that %s lacks,\n"+
+					"  if any, are lost with it: keep your recovery codes\n", authcli.KELPath(p.DataDir))
+			}
+			fmt.Fprintln(c.out, "  If `warded owner migrate --revoke-old` could not write its revocation status, that is lost too")
 		}
-		slices.Sort(agents)
-		agents = slices.Compact(agents)
-		for _, n := range agents {
+		slices.Sort(ra.agents)
+		ra.agents = slices.Compact(ra.agents)
+		for _, n := range ra.agents {
 			a := keystore.AgentAccountFor(p.DataDir, p.IsPlatformDefault(), n)
 			fmt.Fprintf(c.out, "  the key of agent %s in %s\n", n, c.secretFor(a).Backend())
 		}
 		if dir := agentkey.Dir(p.DataDir); fileExists(dir) {
 			fmt.Fprintf(c.out, "  %s (the agents' permission lists)\n", dir)
 		}
+		if lost != "" {
+			fmt.Fprintf(c.out, "  WARNING: the database holds key events of %s, your earlier owner identity,\n  that %s "+
+				"lacks. No usable key of it is in your keychain; without these events, its recovery codes\n  cannot be used "+
+				"either. To keep them, stop here and run %s\n", lost, authcli.KELFile, exportEarlier(lost))
+		}
+		if ra.revocation != nil {
+			fmt.Fprintf(c.out, "The revocation of the permissions of your previous owner was not written to a file yet: it is "+
+				"written first, to\n  %s\n", ra.revocationPath)
+		}
 	}
 	if forgetOwner {
-		reuse = ""
-		owner := c.secretFor(keystore.OwnerAccountFor(p.DataDir, p.IsPlatformDefault()))
+		ra.reuse = ""
 		fmt.Fprintf(c.out, "  the owner identity of this data directory in %s, if there is one "+
-			"(permissions it signed can then no longer be revoked from here)\n", owner.Backend())
+			"(permissions it signed can then no longer be revoked from here)\n", ownerItem().Backend())
 		if kel := authcli.KELPath(p.DataDir); fileExists(kel) {
 			fmt.Fprintf(c.out, "  %s (the key events of your owner identity)\n", kel)
 			fmt.Fprintln(c.out, "  WARNING: only your recovery codes and a copy of that file can bring this identity "+
 				"back (`warded owner recover`)")
 		}
 	}
-	return agents, reuse, nil
+	return ra, nil
 }
 
 // errInUse is returned when a running server still has the database open.

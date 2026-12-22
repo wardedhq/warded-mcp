@@ -689,18 +689,23 @@ func sizeText(n int) string {
 	return fmt.Sprintf("%d KiB", (n+1023)/1024)
 }
 
-// wardedWarnings returns the `warded status` warnings of a did:warded owner
-// held here.
+// wardedWarnings returns the `warded status` warnings about the revocation
+// that an earlier owner left unwritten, whoever is the owner now, and those of
+// a did:warded owner held here.
 func (e *Env) wardedWarnings(snap *authstore.Snapshot) []string {
-	if snap.OwnerMode() != authstore.OwnerModeWarded {
-		return nil
-	}
-	x := snap.Owner()
 	var out []string
 	if _, ok := snap.Setting(authstore.SettingPendingRevocation); ok {
-		out = append(out, "the status by which your previous owner revoked its permissions was not written to a file yet: "+
-			"run `warded owner renew`, which writes it")
+		w := "the status by which your previous owner revoked its permissions was not written to a file yet: " +
+			"run `warded owner renew`, which writes it"
+		if snap.OwnerMode() == authstore.OwnerModeDID {
+			w += " (and then stops, as your present owner is external)"
+		}
+		out = append(out, w)
 	}
+	if snap.OwnerMode() != authstore.OwnerModeWarded {
+		return out
+	}
+	x := snap.Owner()
 	if _, ok := snap.PendingRotation(); ok {
 		out = append(out, "a rotation of your owner identity is prepared and not finished: run `warded owner rotate` "+
 			"to finish it, or `warded owner rotate --abandon`")

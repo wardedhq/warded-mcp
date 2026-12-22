@@ -12,6 +12,7 @@ import (
 
 	"github.com/wardedhq/warded-mcp/internal/authstore"
 	"github.com/wardedhq/warded-mcp/internal/ownerkey"
+	"github.com/wardedhq/warded/protocol/agreement"
 	"github.com/wardedhq/warded/protocol/identity"
 	"github.com/wardedhq/warded/protocol/keylog"
 )
@@ -30,8 +31,10 @@ type keyJudge struct {
 }
 
 // newKeyJudge returns the judge of the owner of snap.
-func newKeyJudge(snap *authstore.Snapshot) keyJudge {
-	x := snap.Owner()
+func newKeyJudge(snap *authstore.Snapshot) keyJudge { return newKeyJudgeOf(snap, snap.Owner()) }
+
+// newKeyJudgeOf returns the judge of the statements of x.
+func newKeyJudgeOf(snap *authstore.Snapshot, x string) keyJudge {
 	if !identity.IsDIDWarded(x) {
 		return keyJudge{x: x}
 	}
@@ -50,15 +53,33 @@ func (j keyJudge) code(kind string, envelope []byte) string {
 		return ""
 	}
 	s, ok := ownerkey.ParseStatement(kind, envelope)
-	switch {
-	case !ok:
+	if !ok {
 		return "unreadable"
+	}
+	return j.keyCode(s.Key, s.Seal)
+}
+
+// consentCode is code for a consent that the identity of the judge signed.
+func (j keyJudge) consentCode(envelope []byte) string {
+	if !j.warded {
+		return ""
+	}
+	p, ok := payloadOf(envelope)
+	if !ok {
+		return "unreadable"
+	}
+	return j.keyCode(sigKey(envelope), func() string { return keylog.Seal(agreement.TagConsent, p) })
+}
+
+// keyCode returns the code of key, for a statement with that seal.
+func (j keyJudge) keyCode(key string, seal func() string) string {
+	switch {
 	case j.k == nil || j.k.State == nil:
 		return keylog.EKEL
 	case j.k.State.Code != "":
 		return j.k.State.Code
 	}
-	return j.k.State.KeyState(j.x, s.Key, s.Seal).Code
+	return j.k.State.KeyState(j.x, key, seal).Code
 }
 
 // counting keeps the permissions whose key counts.

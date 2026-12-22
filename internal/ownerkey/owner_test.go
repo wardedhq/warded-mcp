@@ -638,3 +638,51 @@ func TestSignRefusesOtherIssuer(t *testing.T) {
 		t.Fatal("status")
 	}
 }
+
+// plantingSecret is a credential store in which another program creates the
+// item right after a Load that found none.
+type plantingSecret struct {
+	keystore.SecretStore
+	planted []byte
+}
+
+func (p plantingSecret) Load() ([]byte, error) {
+	b, err := p.SecretStore.Load()
+	if errors.Is(err, keystore.ErrNotFound) {
+		if err := p.Create(p.planted); err != nil {
+			return nil, err
+		}
+	}
+	return b, err
+}
+
+// An owner item that is gone when the key is saved is created again, never
+// updated: what appears there meanwhile belongs to another program.
+func TestSaveCreatesAnItemThatIsGone(t *testing.T) {
+	ss := keystore.NewMemorySecret()
+	o, err := Create(ss, &detReader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ss.Delete(); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.save(); err != nil {
+		t.Fatalf("save after the item is gone: %v", err)
+	}
+	if again, err := Open(ss); err != nil || again.Issuer() != o.Issuer() {
+		t.Fatalf("the item was not created again: %v", err)
+	}
+
+	if err := ss.Delete(); err != nil {
+		t.Fatal(err)
+	}
+	planted := []byte("planted")
+	o.ss = plantingSecret{ss, planted}
+	if err := o.save(); !errors.Is(err, ErrItemChanged) {
+		t.Errorf("save over the item of another program: %v", err)
+	}
+	if b, err := ss.Load(); err != nil || !bytes.Equal(b, planted) {
+		t.Errorf("the owner key was written into the item of another program (%v)", err)
+	}
+}

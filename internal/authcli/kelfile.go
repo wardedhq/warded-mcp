@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/wardedhq/warded-mcp/internal/authstore"
+	"github.com/wardedhq/warded-mcp/internal/keystore"
 	"github.com/wardedhq/warded-mcp/internal/ownerkey"
 	"github.com/wardedhq/warded/protocol/canonical"
 	"github.com/wardedhq/warded/protocol/keylog"
@@ -108,6 +109,27 @@ func KELFileLacks(dataDir, x string, envs [][]byte) bool {
 	}
 	f := readKELFile(dataDir, x)
 	return slices.ContainsFunc(k.Events, func(ev ownerkey.Event) bool { return !hasEvent(f, ev.ID) })
+}
+
+// ReplacedOwnerUsable reports whether the owner item in ss holds the current
+// key of x, a did:warded owner of this install that another one replaced, as
+// far as its key events envs (those of the database) and owner-kel.json tell:
+// `owner init --warded` can then make it the owner again. It returns an error
+// when the item cannot be read, which says nothing about x.
+func ReplacedOwnerUsable(ss keystore.SecretStore, dataDir, x string, envs [][]byte) (bool, error) {
+	it, err := ownerkey.OpenItem(ss)
+	if errors.Is(err, ownerkey.ErrNoOwner) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer clear(it.Seed)
+	if it.IdentityDID() != x {
+		return false, nil
+	}
+	k, err := mergeKEL(x, envs, envelopes(readKELFile(dataDir, x)))
+	return err == nil && k.Check() == nil && k.Current() == ownerkey.KeyOf(it), nil
 }
 
 // checkKELFile refuses to go on when owner-kel.json holds key events of the

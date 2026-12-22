@@ -46,8 +46,16 @@ const (
 	// SettingPendingRevocation names the status, signed by the previous
 	// owner in the commit of `owner migrate --revoke-old`, that was not
 	// written to its file yet: the next owner command writes it.
+	// The value is a PendingRevocation, in JSON.
 	SettingPendingRevocation = "pending_revocation"
 )
+
+// PendingRevocation is the value of SettingPendingRevocation: the id of the
+// status, and the name of its file in the statuses folder.
+type PendingRevocation struct {
+	Status string `json:"status"`
+	File   string `json:"file"`
+}
 
 // Owner modes.
 const (

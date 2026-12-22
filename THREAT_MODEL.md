@@ -310,7 +310,8 @@ Cases:
   check, rotate or recover the identity without the latest ones. They are
   in the database and in `owner-kel.json`, which warded never replaces with
   a log that lacks events it holds; `warded reset` refuses to delete the
-  database while the file lacks some of its events. A copy off this
+  database while the file lacks some of its events (for an earlier owner
+  that you replaced and whose key is gone, it only warns). A copy off this
   computer is up to you.
 - **Migration.** `warded owner migrate` claims no succession between the
   identities: grants of the old owner are refused here (`E_REQ_OWNER`)

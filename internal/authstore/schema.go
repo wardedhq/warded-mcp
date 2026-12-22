@@ -5,6 +5,7 @@ package authstore
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -189,6 +190,37 @@ func OwnerEvents(ctx context.Context, db *sql.DB) (owner string, pinned bool, ev
 		return "", false, nil, fmt.Errorf("authstore: read the owner's key events: %w", err)
 	}
 	return owner, pinned, events, nil
+}
+
+// UnwrittenRevocation returns the status by which a replaced owner revoked
+// its permissions and that was not written to a file yet
+// (SettingPendingRevocation), with the name of that file, WITHOUT verifying
+// the MACs: `warded reset` writes it before it deletes the database, since
+// the key that signed it is gone. status is nil when there is none.
+func UnwrittenRevocation(ctx context.Context, db *sql.DB) (file string, status []byte, err error) {
+	if ok, err := Enabled(ctx, db); err != nil || !ok {
+		return "", nil, err
+	}
+	var v []byte
+	err = db.QueryRowContext(ctx, `SELECT value FROM `+tableSettings+` WHERE key = ?`, SettingPendingRevocation).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, nil
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("authstore: read the pending revocation: %w", err)
+	}
+	var p PendingRevocation
+	if err := json.Unmarshal(v, &p); err != nil {
+		return "", nil, fmt.Errorf("authstore: read the pending revocation: %w", err)
+	}
+	err = db.QueryRowContext(ctx, `SELECT bytes FROM `+tableStatuses+` WHERE id = ?`, p.Status).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) { // everything it revokes ended long ago (PruneExpired)
+		return "", nil, nil
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("authstore: read the pending revocation: %w", err)
+	}
+	return p.File, status, nil
 }
 
 // RotationPending reports, WITHOUT verifying the MACs, whether a rotation

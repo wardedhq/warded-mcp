@@ -314,7 +314,8 @@ Cases:
   check, rotate or recover the identity without the latest ones. They are
   in the database and in `owner-kel.json`, which warded never replaces with
   a log that lacks events it holds; `warded reset` refuses to delete the
-  database while the file lacks some of its events (for an earlier owner
+  database while the file lacks some of its events, or while neither has the
+  last key event that the keychain records (for an earlier owner
   that you replaced and whose key is gone, it only warns). A copy off this
   computer is up to you.
 - **Migration.** `warded owner migrate` claims no succession between the
@@ -323,7 +324,9 @@ Cases:
   the old owner lapse within 7 days, or are revoked with the grants by
   `--revoke-old`, which makes the agreements accepted through them INVALID
   for whoever gets the status. Grants whose key was declared
-  compromised are not signed again, and those that count on a branch of a fork
+  compromised (on this computer's own branch, if the identity forks; on any
+  branch when the key is lost) are not signed again, and those that count on
+  a branch of a fork
   only, after the dialog listed each of them. Counterparties must be told out
   of band; agreements that name the old owner do not move.
 - **Stolen recovery codes (`did:warded`).** Whoever holds enough rotation
@@ -344,9 +347,11 @@ Cases:
   the identity, though not without your approval here. When you decline, this
   computer keeps signing on its own branch, and whoever has both rotations
   accepts none of it. The evidence is in the database, in the signing log
-  that the keychain anchors, and in `owner-kel.json`, which `warded reset`
-  keeps: only restoring all of them from before it makes this computer forget
-  the fork. The import
+  that the keychain anchors, and in `owner-kel.json`, and the keychain item of
+  the owner records that the identity is blocked. `warded reset` keeps the
+  last two, so that only a keychain, a database and a file all restored from
+  before it make this computer forget the fork. A log holds 256 key events: of
+  a branch too long for it, what proves the fork is stored. The import
   checks the file's key events together with those already held, and refuses
   them, storing nothing, when they are not valid together, leave a gap or
   hold an element this version cannot read: stored, they would only make

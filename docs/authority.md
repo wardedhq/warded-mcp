@@ -332,8 +332,11 @@ compromised do not count any more, and are not moved: the dialog and the
 output list them. Grants that count on a branch of a fork only are moved,
 and the dialog lists each of them, since whoever caused the fork may have
 signed some: approve only if you granted them all. After a fork, the move
-works even when the old key is not in your keychain any more, but what the
-other branch declared compromised is then not moved: grant it again.
+works even when the old key is not in your keychain any more. What your own
+branch declared compromised is not moved; without the key, nothing tells
+which branch is yours, so what either one declared compromised is not:
+grant it again. When only `owner-kel.json` shows the fork, the move offers to
+store it first and stops if you decline, since it replaces that file.
 
 ### Limits
 
@@ -354,19 +357,24 @@ When a file shows warded another rotation of your identity than the one
 made here, the fork is explained in full, branch by branch, and a system
 dialog offers to store the other rotation as evidence. The commands that
 can find one are `owner recover --kel FILE`, `owner kel import FILE`,
-`agreement add` (the agreement is not added), and every command that signs
-as the owner, when `owner-kel.json` holds it.
+`agreement add` (the agreement is not added), and, when `owner-kel.json`
+holds it, every command that signs as the owner, `owner kel export` and
+`owner init --did DID --replace`.
 
 - **You decline**: nothing is stored. This computer still signs on its own
   branch, but nobody who has both rotations accepts what it signs. While
   the other rotation is in `owner-kel.json` itself, nothing is signed.
 - **You approve**: the owner is **blocked**, for good. The other rotation
-  is kept in the database, in the signing log and in `owner-kel.json`, and
+  is kept in the database, in the signing log and in `owner-kel.json`, the
+  keychain item of the owner records that it is blocked, and
   this computer signs nothing with the identity any more: no grant,
   renewal, consent, rotation, recovery or revocation. Permissions signed
   with a key introduced at the fork or after it, or that either branch
   declares compromised, stop counting here at once. The others count until
-  they end or go stale.
+  they end or go stale. When the other branch is too long to be held whole
+  (a log has at most 256 key events), only the events that prove the fork
+  are stored: keep the file. If it was `owner-kel.json` itself, it is copied
+  to `owner-kel-other-….json` beside it.
 
 `warded status` and `warded owner show` say that the owner is blocked. What
 still works:
@@ -379,17 +387,20 @@ still works:
 - `warded agent revoke NAME` disables the agent here at once, for good, and
   deletes its key. No revocation is signed, so a copy of its permissions
   held elsewhere counts until it ends or goes stale, unless its key stopped
-  counting with the fork. The move does not sign them again.
+  counting with the fork. The move does not sign them again. The revocation
+  is recorded in the database and, when the key is there, in the keychain.
 - `warded owner kel export --out FILE` writes the fork. Give it to the
   people who hold permissions or agreements of the identity: with it, they
   see that no key of it is current.
 - `warded owner init --did DID --replace` pins an external owner instead.
 
-`warded reset` keeps the evidence: `warded owner init --warded` then refuses
-the identity, and `warded reset --forget-owner` removes it, so that you can
-create a new one. The block is only as durable as its copies: if the
-database, the keychain and `owner-kel.json` are all restored from before the
-fork was stored, nothing here remembers it.
+`warded reset` keeps the evidence and the block: `warded owner init --warded`
+then refuses the identity, and `warded reset --forget-owner` removes it, so
+that you can create a new one. After a reset, the agents' permissions cannot
+be moved any more: run `owner migrate --from-warded` before it. An older
+database or `owner-kel.json`, put back from a backup, does not lift the
+block, as the keychain records it. Only a keychain, a database and a file all
+restored from before the fork was stored make this computer forget it.
 
 ## Agents
 
@@ -670,13 +681,14 @@ refused calls: they all ran.
   key events hold the last one that the keychain records and end at the key
   in the keychain (`--kel FILE` adds those of another copy). It refuses,
   deleting nothing, while a rotation is prepared and not finished, while
-  another command uses the owner identity, and when
+  another command uses the owner identity, when neither the database nor
+  `owner-kel.json` has the last key event that the keychain records (put it
+  back first, with `warded owner recover --kel FILE`), and when
   the database holds key events that `owner-kel.json` lacks: they would be
   lost, and the identity with them. `warded owner kel export --out FILE`
   writes them to both files. That holds too for a rotatable owner that you
   replaced by an external one (`owner init --did DID --replace`, which
-  writes the file first) while its key is in the keychain, which reset reads
-  in that case only: `owner init --warded --replace` makes it your owner
+  writes the file first) while its key is in the keychain: `owner init --warded --replace` makes it your owner
   again. If the keychain cannot be read, reset keeps the key events too. If
   the key is gone, reset only warns, since the recovery codes still need
   those events, and names the commands that save them. When the database
@@ -709,7 +721,10 @@ to sign from it. `agent revoke` still disables the agent here at once.
    `warded reset` (it keeps the owner key), `warded setup`, then
    `warded agent add NAME` (or `warded owner init`), which offers to reuse
    the owner identity; for a rotatable owner, run
-   `warded owner init --warded` first. Its revoked permissions stay
+   `warded owner init --warded` first. If the message says that the last key
+   event of your identity is not on this computer, give it back before the
+   reset, with `warded owner recover --kel FILE` and your latest copy of
+   `owner-kel.json`; reset refuses without it. Its revoked permissions stay
    revoked: they are kept in the keychain item. Add your agents again and
    grant new permissions. Permissions signed before the reset are no longer
    listed as active by your statuses, so copies held elsewhere go stale
@@ -763,8 +778,8 @@ older state: a second rotation of it would fork your identity.
 2. Otherwise run `warded owner recover`, with `--kel FILE` and your latest
    copy of `owner-kel.json` when the one on this computer is old too. It
    takes control again with your recovery codes or, when your keychain
-   already holds the current key, says how to start again with the same
-   identity.
+   already holds the current key, writes the latest key events to
+   `owner-kel.json` and says how to start again with the same identity.
 3. If no copy of the latest key events is left, the identity is lost, even
    with its key and its recovery codes: `warded reset --forget-owner`, then
    create a new one.
@@ -777,3 +792,7 @@ identity with `warded owner migrate --from-warded`
 ([A forked identity](#a-forked-identity)). If the message names
 `warded reset --forget-owner`, no owner is set up here and the forked
 identity is the one kept in your keychain: remove it, then create a new one.
+
+**"your keychain records that the key events of your owner identity fork"**:
+the same, after the database and `owner-kel.json` were restored from before
+the fork was stored. The identity stays blocked: do what the message says.

@@ -298,6 +298,19 @@ func (o *Owner) RecordEvent(ev Event) error {
 	return nil
 }
 
+// RecordFork records in the keychain item that the key events of the owner
+// fork (Item.Forked): from then on nothing is signed with its identity here.
+func (o *Owner) RecordFork() error {
+	if !o.Warded() {
+		return ErrOwnerItem
+	}
+	if o.item.Forked {
+		return nil
+	}
+	o.item.Forked = true
+	return o.save()
+}
+
 // Adopt makes the next Commit start the (empty) database log with an adopt
 // entry chained to the keychain head: the identity of an earlier install,
 // kept in the keychain, is reused by this database, with its revoked ids.

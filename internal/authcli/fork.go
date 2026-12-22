@@ -3,12 +3,14 @@
 package authcli
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/wardedhq/warded-mcp/internal/authstore"
 	"github.com/wardedhq/warded-mcp/internal/ownerkey"
@@ -23,7 +25,9 @@ import (
 // Any command that finds one in a file shows it in full, and offers to store
 // the other rotations with the key events held here, as evidence. Once
 // they are held, the owner is blocked: nothing is signed with its identity
-// any more (W4), whatever becomes of the file. When the human declines,
+// any more (W4), whatever becomes of the file; the owner item in the keychain
+// records it too (ownerkey.Item.Forked), for a database and files restored from
+// before. When the human declines,
 // nothing is stored, and the command only warns.
 
 // heldFork returns the key events of the did:warded owner held here when
@@ -51,10 +55,11 @@ func blocked(snap *authstore.Snapshot) error {
 	return &ownerkey.KELError{Code: k.Code(), Report: k.Report, Source: ownerkey.KELHeld, Pending: pending}
 }
 
-// isFork reports whether err is about key events that fork.
+// isFork reports whether err is about key events that fork, those that only
+// the keychain remembers included.
 func isFork(err error) bool {
 	var ke *ownerkey.KELError
-	return errors.As(err, &ke) && ke.Report.Fork != nil
+	return errors.As(err, &ke) && (ke.Report.Fork != nil || ke.Code == keylog.EKELDuplicity)
 }
 
 // foundFork is the end of a command that found that k, the key events held
@@ -76,6 +81,10 @@ func (e *Env) foundFork(ctx context.Context, as *authstore.Store, snap *authstor
 	if err != nil { // too many events, or a gap too
 		e.printf("The other rotations cannot be stored: %v.\n", err)
 		return false, ke
+	}
+	if k.Omitted > 0 {
+		e.printf("The other branch is too long to be held whole: %s of it are left out, and what is stored is enough to prove "+
+			"the fork. Keep the file that shows it all.\n", plural(k.Omitted, "event", "events"))
 	}
 	if len(imp.add) > 0 {
 		imp.here = here
@@ -108,8 +117,8 @@ func (e *Env) deadSource(x string, source ownerkey.KELSource) ownerkey.KELSource
 
 // holdFork stores the fork of imp, once approved. For an owner held here,
 // the events are entries of the signing log too, whose head the keychain
-// records: a database restored from before them is then an older one. The
-// log is written to owner-kel.json, which a reset keeps, so that the
+// records, with the fork itself: a database restored from before them is then an
+// older one, and the identity stays blocked. The log is written to owner-kel.json, which a reset keeps, so that the
 // identity is not used again after it.
 func (e *Env) holdFork(ctx context.Context, as *authstore.Store, imp *kelImport) error {
 	err := as.Update(ctx, "owner key events imported (a fork, as evidence)", func(tx *authstore.Tx) error {
@@ -152,6 +161,7 @@ func (e *Env) holdFork(ctx context.Context, as *authstore.Store, imp *kelImport)
 	if err != nil {
 		return explainTamper(err)
 	}
+	e.recordFork(snap)
 	if o, err := ownerkey.Open(e.ownerSecret()); err == nil && o.Issuer() == imp.owner {
 		// Not needed to block the owner: a keychain that is newer than this
 		// database stays so.
@@ -177,6 +187,18 @@ var blockedHelp = []string{
 	"  declared compromised on any branch.",
 }
 
+// recordFork makes the owner item record the fork held for the owner of snap.
+// W1 calls it too: a crash, or a locked keychain, can have left it out.
+func (e *Env) recordFork(snap *authstore.Snapshot) {
+	o, err := ownerkey.Open(e.ownerSecret())
+	if err == nil && o.Issuer() == snap.Owner() {
+		err = o.RecordFork()
+	}
+	if err != nil && !errors.Is(err, ownerkey.ErrNoOwner) {
+		e.printf("Note: the keychain could not record that your identity is blocked (%v); the next owner command does.\n", err)
+	}
+}
+
 // keepForkFile writes the forked key events held for the owner of snap to
 // owner-kel.json, unless the file has others.
 func (e *Env) keepForkFile(snap *authstore.Snapshot) {
@@ -184,14 +206,10 @@ func (e *Env) keepForkFile(snap *authstore.Snapshot) {
 	if k == nil || e.DataDir == "" || !KELFileLacks(e.DataDir, k.X, envelopes(k)) {
 		return
 	}
-	if f := readKELFile(e.DataDir, k.X); f != nil {
-		for _, ev := range f.Events {
-			if !hasEvent(k, ev.ID) {
-				return
-			}
-		}
+	if e.checkKELFile(k) != nil {
+		return
 	}
-	if err := writeFileAtomic(KELPath(e.DataDir), k.Bytes); err != nil {
+	if err := e.replaceKELFile(k); err != nil {
 		e.printf("Warning: %s could not be written (%v): only this computer's database holds the evidence of the fork. "+
 			"Run `warded owner kel export --out FILE` to keep a copy.\n", KELPath(e.DataDir), err)
 	}
@@ -212,6 +230,22 @@ func (e *Env) signerFor(ctx context.Context, as *authstore.Store, snap *authstor
 	return nil, nil, err
 }
 
+// fileForkAgain is fileFork for a command that goes on with the fork held: it
+// returns the authority data as fileFork left it.
+func (e *Env) fileForkAgain(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot) (*authstore.Snapshot, error) {
+	stored, err := e.fileFork(ctx, as, snap)
+	if err != nil && (!stored || !isFork(err)) {
+		return nil, err
+	}
+	if !stored {
+		return snap, nil
+	}
+	if snap, err = as.Snapshot(ctx); err != nil {
+		return nil, explainTamper(err)
+	}
+	return snap, nil
+}
+
 // fileFork is foundFork for the fork that owner-kel.json shows, if it does
 // and the database does not hold it: otherwise it returns false, nil.
 func (e *Env) fileFork(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot) (stored bool, err error) {
@@ -225,6 +259,7 @@ func (e *Env) fileFork(ctx context.Context, as *authstore.Store, snap *authstore
 	var ke *ownerkey.KELError
 	if !stored && errors.As(err, &ke) {
 		ke.Source = ownerkey.KELFileFork
+		_, ke.Pending = snap.PendingRotation()
 	}
 	return stored, err
 }
@@ -249,8 +284,9 @@ func (e *Env) importForkHere(ctx context.Context, as *authstore.Store, data []by
 	if snap.OwnerMode() != authstore.OwnerModeWarded || !identity.IsDIDWarded(x) {
 		return errKELChanged
 	}
-	if _, err := planKELImport(x, heldEvents(snap, x), data); err != nil {
-		return err
+	_, tooMany := planKELImport(x, heldEvents(snap, x), data)
+	if tooMany != nil && !errors.Is(tooMany, errKELTooMany) {
+		return tooMany
 	}
 	file, err := ownerkey.ParseKELFile(data)
 	if err != nil {
@@ -261,13 +297,17 @@ func (e *Env) importForkHere(ctx context.Context, as *authstore.Store, data []by
 		return err
 	}
 	if k.Report.Fork == nil {
-		return errKELImportWarded
+		return cmp.Or(tooMany, errKELImportWarded)
 	}
 	if len(k.Events) == len(snap.KeyEventsOf(x)) {
 		for _, l := range kelReportLines(k) {
 			e.println(l)
 		}
-		e.println("Every key event of the file is already held; nothing was imported.")
+		if k.Omitted > 0 {
+			e.println("The fork that the file shows is already held; nothing was imported.")
+		} else {
+			e.println("Every key event of the file is already held; nothing was imported.")
+		}
 		e.keepForkFile(snap)
 		return nil
 	}
@@ -305,6 +345,20 @@ func branchJudge(snap *authstore.Snapshot, it ownerkey.Item) (j keyJudge, ok boo
 	return keyJudge{x: x, warded: true, k: k}, true
 }
 
+// declaredUnsealed reports whether a key event of k, whatever its branch,
+// declares compromised the key that signed the delegation envelope b, and none
+// seals that delegation. When nothing tells which branch is this computer's,
+// such a permission may have been signed by whoever had the key.
+func declaredUnsealed(k *ownerkey.KEL, b []byte) bool {
+	s, ok := ownerkey.ParseStatement(authstore.LogDelegation, b)
+	if !ok || k == nil {
+		return true
+	}
+	seal := s.Seal()
+	return slices.Contains(k.Report.Compromised, s.Key) &&
+		!slices.ContainsFunc(k.Events, func(ev ownerkey.Event) bool { return slices.Contains(ev.Seals, seal) })
+}
+
 // usableLog reports whether k can be kept and given away: it is VALID, or it
 // only forks. Anything else (a gap, an event that does not verify) helps
 // nobody.
@@ -314,7 +368,27 @@ func usableLog(k *ownerkey.KEL) bool {
 
 // blockedRevocation says what became of the agent of r, just disabled, when
 // the owner is blocked: nothing can be signed, so rows are revoked here only.
-func (e *Env) blockedRevocation(r revokeArgs, rows []authstore.Revoked) {
+//
+// The owner item records the owner's own rows, as it does before a signature:
+// with a database restored from before, the move must not sign them again.
+func (e *Env) blockedRevocation(snap *authstore.Snapshot, r revokeArgs, rows []authstore.Revoked) {
+	own := ownRows(snap, rows)
+	if len(own) > 0 {
+		o, err := ownerkey.Open(e.ownerSecret())
+		if err == nil && o.Issuer() != snap.Owner() {
+			err = ownerkey.ErrNoOwner
+		}
+		if err == nil {
+			err = o.RecordRevoked(own, e.now().Unix())
+		}
+		switch {
+		case errors.Is(err, ownerkey.ErrNoOwner):
+			e.println("The key of your owner identity is not in your keychain: only this computer's database holds the " +
+				"revocation, and an older one, restored, would not have it.")
+		case err != nil:
+			e.printf("Note: the keychain could not record the revocation (%v): only this computer's database holds it.\n", err)
+		}
+	}
 	e.printf("%s is disabled here, so this gateway refuses it now, for good. Its revocation is not signed: the key events "+
 		"of your owner identity fork, and nothing is signed with it any more.\n", r.name)
 	if r.statusOut != "" {
@@ -330,6 +404,16 @@ func (e *Env) blockedRevocation(r revokeArgs, rows []authstore.Revoked) {
 		e.printf("  %s (ends %s)\n", row.ID, ownerkey.Timestamp(unixTime(row.NotAfter)))
 	}
 	e.println("`warded owner migrate --from-warded` does not sign them again.")
+}
+
+// ownRows returns the rows of the owner's own delegations: only those count
+// against its keychain item (after `owner migrate`, an agent may also hold the
+// old owner's).
+func ownRows(snap *authstore.Snapshot, rows []authstore.Revoked) []authstore.Revoked {
+	return slices.DeleteFunc(slices.Clone(rows), func(row authstore.Revoked) bool {
+		d, ok := snap.Delegation(row.ID)
+		return ok && d.Issuer != snap.Owner()
+	})
 }
 
 // blockedLines explains a blocked owner in `warded status`.

@@ -45,9 +45,12 @@ import (
 // the last key event known when the key was put there: the 32 bytes of its
 // event_id and its sequence. Key events that lack that event are older than
 // the key, also after a rotation that kept the key. A candidate item, whose
-// event is not recorded yet, has 32 zero bytes and sequence 0 there.
+// event is not recorded yet, has 32 zero bytes and sequence 0 there. Bit 0
+// of its flags says that a fork of the identity was stored as evidence on
+// this computer: nothing is signed with it any more, whatever becomes of the
+// database and of owner-kel.json. The other bits are 0.
 //
-//	version(1) = 2 | flags(1) = 0 | op_seed(32) | identity(32) | event_id(32)
+//	version(1) = 2 | flags(1) | op_seed(32) | identity(32) | event_id(32)
 //	| sequence(u32) | log_head(32) | log_len(u32) | n(u16)
 //	| n × { id_prefix(16) | not_after(u32) }
 //
@@ -61,6 +64,8 @@ const (
 	eventLen      = 32
 	entryLen      = prefixLen + 4
 	prefixLen     = 16
+	// flagForked is Item.Forked.
+	flagForked = 0x01
 	// epoch is 2020-01-01T00:00:00Z: not_after is stored relative to it.
 	epoch = 1577836800
 )
@@ -112,9 +117,13 @@ type Item struct {
 	// item: Promote fills it in.
 	Event    []byte
 	Sequence uint32
-	LogHead  []byte
-	LogLen   uint32
-	Revoked  []RevokedID
+	// Forked: the human stored the evidence that the key events of the
+	// identity fork (version 2 only). It is never cleared: only another
+	// identity, or `warded reset --forget-owner`, replaces the item.
+	Forked  bool
+	LogHead []byte
+	LogLen  uint32
+	Revoked []RevokedID
 }
 
 // version returns the item version, 0 read as 1.
@@ -208,14 +217,18 @@ func (it Item) Encode() ([]byte, error) {
 	v := it.version()
 	if len(it.Seed) != ed25519.SeedSize || len(it.LogHead) != 32 || v != itemVersion && v != itemVersionV2 ||
 		v == itemVersionV2 && (len(it.Identity) != identityLen || len(it.Event) != 0 && len(it.Event) != eventLen ||
-			len(it.Event) == 0 && it.Sequence != 0) {
+			len(it.Event) == 0 && it.Sequence != 0) || v == itemVersion && it.Forked {
 		return nil, errors.New("ownerkey: invalid item")
 	}
 	if c := CapacityOf(v); len(it.Revoked) > c {
 		return nil, fmt.Errorf("ownerkey: %d revoked ids exceed the capacity of %d", len(it.Revoked), c)
 	}
 	b := make([]byte, 0, headerLenV2+len(it.Revoked)*entryLen)
-	b = append(b, byte(v), 0)
+	flags := byte(0)
+	if it.Forked {
+		flags = flagForked
+	}
+	b = append(b, byte(v), flags)
 	b = append(b, it.Seed...)
 	if v == itemVersionV2 {
 		b = append(b, it.Identity...)
@@ -264,15 +277,16 @@ func decodeV1(b []byte) (Item, error) {
 }
 
 // decodeV2 parses a version 2 item: in order, the length is 140 + 20·n,
-// the version is 2, the flags are 0, an item without an event has sequence
+// the version is 2, the flags are known, an item without an event has sequence
 // 0, and n ≤ CapacityV2.
 func decodeV2(b []byte) (Item, error) {
-	if len(b) < headerLenV2 || b[0] != itemVersionV2 || b[1] != 0 {
+	if len(b) < headerLenV2 || b[0] != itemVersionV2 || b[1]&^flagForked != 0 {
 		return Item{}, ErrCorrupt
 	}
 	off := 2 + ed25519.SeedSize
 	it := Item{
 		Version:  itemVersionV2,
+		Forked:   b[1]&flagForked != 0,
 		Seed:     bytes.Clone(b[2:off]),
 		Identity: bytes.Clone(b[off : off+identityLen]),
 	}

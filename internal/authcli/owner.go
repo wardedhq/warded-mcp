@@ -260,7 +260,7 @@ func (e *Env) pinDID(ctx context.Context, as *authstore.Store, snap *authstore.S
 		return nil
 	}
 	if snap.OwnerMode() == authstore.OwnerModeWarded {
-		if err := e.keepKeyEvents(snap); err != nil {
+		if err := e.keepKeyEvents(ctx, as, snap); err != nil {
 			return err
 		}
 	}
@@ -322,7 +322,8 @@ func (e *Env) pinHeldElsewhere(ctx context.Context, as *authstore.Store, did str
 // owner held here, before another owner replaces it: no command rewrites the
 // file for an earlier owner, whose key and recovery codes are of no use
 // without its last event.
-func (e *Env) keepKeyEvents(snap *authstore.Snapshot) error {
+// When the file shows a fork instead, storing it as evidence is offered first.
+func (e *Env) keepKeyEvents(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot) error {
 	x := snap.Owner()
 	if !KELFileLacks(e.DataDir, x, heldEnvelopes(snap, x)) {
 		return nil
@@ -330,6 +331,14 @@ func (e *Env) keepKeyEvents(snap *authstore.Snapshot) error {
 	k, err := ownerkey.HeldKEL(snap, x)
 	if err == nil {
 		err = e.checkKELFile(k)
+	}
+	if isFork(err) {
+		if snap, err = e.fileForkAgain(ctx, as, snap); err != nil {
+			return fmt.Errorf("the owner was not changed: %w", err)
+		}
+		if k, err = ownerkey.HeldKEL(snap, x); err == nil {
+			err = e.checkKELFile(k)
+		}
 	}
 	if err == nil {
 		err = e.repairKEL(k)

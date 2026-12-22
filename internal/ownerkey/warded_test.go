@@ -81,8 +81,17 @@ func TestItemV2Codec(t *testing.T) {
 	if !bytes.Equal(b[:headerLenV2], want) {
 		t.Fatalf("header %x", b[:headerLenV2])
 	}
+	it.Forked = true
+	forked, err := it.Encode()
+	if err != nil || forked[1] != 1 || !bytes.Equal(forked[2:], b[2:]) {
+		t.Fatalf("forked: flags %x, %v", forked[1], err)
+	}
+	if back, err := Decode(forked); err != nil || !back.Forked {
+		t.Fatalf("forked round trip: %v", err)
+	}
+	it.Forked = false
 	back, err := Decode(b)
-	if err != nil || back.Version != 2 || back.IdentityDID() != x || back.LogLen != 12 || len(back.Revoked) != 88 ||
+	if err != nil || back.Version != 2 || back.Forked || back.IdentityDID() != x || back.LogLen != 12 || len(back.Revoked) != 88 ||
 		!bytes.Equal(back.Event, it.Event) || back.Sequence != it.Sequence ||
 		back.Capacity() != CapacityV2 {
 		t.Fatalf("round trip: %+v %v", back.IdentityDID(), err)
@@ -97,7 +106,7 @@ func TestItemV2Codec(t *testing.T) {
 	over := append(bytes.Clone(b[:headerLenV2-2]), 0, 89)
 	over = append(over, bytes.Repeat([]byte{1}, 89*entryLen)...)
 	flags := bytes.Clone(b)
-	flags[1] = 1
+	flags[1] = 2
 	for _, bad := range [][]byte{b[:headerLenV2-1], append(bytes.Clone(b), 0), flags, over} {
 		if _, err := Decode(bad); !errors.Is(err, ErrCorrupt) {
 			t.Errorf("Decode accepted %d bytes", len(bad))

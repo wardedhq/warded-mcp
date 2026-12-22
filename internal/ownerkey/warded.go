@@ -104,6 +104,23 @@ type KELError struct {
 	Pending bool
 }
 
+// recordedFork is the error of an item that records a fork (Item.Forked).
+func recordedFork(source KELSource) error {
+	return &KELError{Code: keylog.EKELDuplicity, Report: keylog.IdentityReport{Compromised: []string{}}, Source: source}
+}
+
+// RecordedFork returns why nothing is signed with the owner, of which snap
+// is the database, when its item records a fork; nil when it does not.
+func (o *Owner) RecordedFork(snap *authstore.Snapshot) error {
+	switch {
+	case !o.item.Forked:
+		return nil
+	case snap.Owner() != o.issuer || snap.OwnerMode() != authstore.OwnerModeWarded || o.checkLog(snap) != nil:
+		return recordedFork(KELRecordedKept)
+	}
+	return recordedFork(KELRecorded)
+}
+
 // KELSource says which key events a KELError is about.
 type KELSource int
 
@@ -122,10 +139,25 @@ const (
 	// KELFileFork: those it holds together with owner-kel.json, which
 	// signing commands check: nothing is signed while the file is there.
 	KELFileFork
+	// KELRecorded: the keychain records a fork (Item.Forked) that the key
+	// events known here do not show any more.
+	KELRecorded
+	// KELRecordedKept is KELRecorded where the identity cannot be moved from:
+	// this install has no database of it, or an older one.
+	KELRecordedKept
 )
+
+// errRecorded is the start of the messages of KELRecorded.
+const errRecorded = "your keychain records that the key events of your owner identity fork (someone holds enough recovery " +
+	"codes of an earlier state), and the files of this computer do not show it any more (they were probably restored " +
+	"from a backup). Nothing was signed: this identity cannot be used any more. "
 
 func (e *KELError) Error() string {
 	switch {
+	case e.Source == KELRecorded:
+		return errRecorded + "Move to a new identity (`warded owner migrate --from-warded`)"
+	case e.Source == KELRecordedKept:
+		return errRecorded + "Remove it (`warded reset --forget-owner`), then create a new one (`warded owner init --warded`)"
 	case e.Report.Fork != nil || e.Code == keylog.EKELDuplicity:
 		f := int64(-1)
 		if e.Report.Fork != nil {
@@ -148,6 +180,11 @@ func (e *KELError) Error() string {
 			return two + ". Nothing was signed: this identity cannot be recovered any more. Make a new one the owner of this " +
 				"gateway (`warded owner init --warded --replace`)"
 		case KELFileFork:
+			if e.Pending {
+				return two + ". Nothing was signed: the owner-kel.json of this computer shows the other rotation. Discard the " +
+					"prepared rotation (`warded owner rotate --abandon`), then move to a new identity (`warded owner migrate " +
+					"--from-warded`)"
+			}
 			return two + ". Nothing was signed: the owner-kel.json of this computer shows the other rotation. Move to a new " +
 				"identity (`warded owner migrate --from-warded`)"
 		}
@@ -304,6 +341,9 @@ type KEL struct {
 	Report keylog.IdentityReport
 	State  *keylog.State // nil when the log is INVALID
 	Bytes  []byte        // canonical {"type": "warded.key-event-log", "key_events": [...]}
+	// Omitted is how many events were left out when logs were merged,
+	// because a log holds at most keylog.MaxEvents (see ForkProof).
+	Omitted int
 }
 
 // NewKEL verifies the key events envs (envelopes) of identity x.
@@ -330,6 +370,66 @@ func NewKEL(x string, envs [][]byte) (*KEL, error) {
 		k.Report = keylog.IdentityReport{Identity: x, Compromised: []string{}}
 	}
 	return k, nil
+}
+
+// ForkProof returns the events of envs, envelopes of the identity x, that a
+// log can hold when they are more than keylog.MaxEvents and fork: the first n,
+// which this computer holds, and the proof of the fork, that is the events up
+// to the first state that several rotations continue, and those rotations. It
+// returns nil when envs show no such fork.
+//
+// It only selects: NewKEL verifies what it returns. An owner of this install
+// has at most MaxOwnerEvents events until a fork is held, so that there is
+// room for the proof.
+func ForkProof(envs [][]byte, n int) [][]byte {
+	evs := make([]Event, 0, len(envs))
+	byID, held := map[string]Event{}, map[string]bool{}
+	children := map[string][]Event{}
+	for i, b := range envs {
+		ev, err := ParseEvent(b)
+		if err != nil {
+			return nil
+		}
+		evs = append(evs, ev)
+		byID[ev.ID], held[ev.ID] = ev, i < n
+		if ev.Prev != "" {
+			children[ev.Prev] = append(children[ev.Prev], ev)
+		}
+	}
+	fork := ""
+	for prev, c := range children {
+		p, ok := byID[prev]
+		if ok && len(c) > 1 && (fork == "" || p.Sequence < byID[fork].Sequence || p.Sequence == byID[fork].Sequence && prev < fork) {
+			fork = prev
+		}
+	}
+	if fork == "" {
+		return nil
+	}
+	keep := map[string]bool{}
+	for ev, ok := byID[fork]; ok && !keep[ev.ID]; ev, ok = byID[ev.Prev] {
+		keep[ev.ID] = true
+	}
+	size := 0
+	for _, ev := range evs {
+		if held[ev.ID] || keep[ev.ID] {
+			keep[ev.ID] = true
+			size++
+		}
+	}
+	for _, ev := range children[fork] { // the branches held here are in already
+		if !keep[ev.ID] && size < keylog.MaxEvents {
+			keep[ev.ID] = true
+			size++
+		}
+	}
+	var out [][]byte
+	for _, ev := range evs {
+		if keep[ev.ID] {
+			out = append(out, ev.Bytes)
+		}
+	}
+	return out
 }
 
 // HeldKEL returns the key event log of x held in snap.
@@ -799,7 +899,8 @@ func (o *Owner) statusCounts(snap *authstore.Snapshot) func([]byte) bool {
 }
 
 // CheckWarded is the preflight W2–W5 of a did:warded owner o before it
-// signs: the item is a version 2 item of the pinned owner (W2); the key
+// signs: the item is a version 2 item of the pinned owner (W2), and records
+// no fork (KELError, before anything that names another way out); the key
 // events hold the one the item records (ErrLogBehind), and the signing log
 // is at or ahead of the item's head, which is moved forward (W3, Sync); the
 // owner's key events are VALID, unforked and living (W4); the item's op key
@@ -811,6 +912,9 @@ func (o *Owner) statusCounts(snap *authstore.Snapshot) func([]byte) bool {
 func CheckWarded(snap *authstore.Snapshot, o *Owner, now int64) (*KEL, error) {
 	if !o.Warded() || o.issuer != snap.Owner() {
 		return nil, ErrOwnerItem
+	}
+	if err := o.RecordedFork(snap); err != nil {
+		return nil, err
 	}
 	k, err := HeldKEL(snap, o.issuer)
 	if err != nil {

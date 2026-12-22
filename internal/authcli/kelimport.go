@@ -56,6 +56,19 @@ func readKELEvent(e canonical.Value) kelEvent {
 var errKELChanged = errors.New("the key events held for your owner changed while this command ran; " +
 	"nothing was imported. Run it again")
 
+// errKELTooMany: the merged log has more events than a log holds.
+var errKELTooMany = errors.New("too many key events")
+
+// tooManyError is errKELTooMany with their number.
+type tooManyError int
+
+func (e tooManyError) Error() string {
+	return fmt.Sprintf("your owner identity would have %d key events, more than %d: this version cannot check "+
+		"permissions against them; nothing was imported", int(e), keylog.MaxEvents)
+}
+
+func (e tooManyError) Is(target error) bool { return target == errKELTooMany }
+
 // planBundleKEL applies the policy of `owner kel import` to the key events
 // of the owner that an agreement bundle carries, evs: anyone who holds the
 // agreement can send a bundle, and these events decide which keys count for
@@ -82,6 +95,20 @@ func (e *Env) planBundleKEL(ctx context.Context, as *authstore.Store, snap *auth
 		vals[i] = v
 	}
 	imp, err := planKELImport(owner, heldEvents(snap, owner), canonical.Encode(keylog.Log(vals...)))
+	if errors.Is(err, errKELTooMany) && snap.OwnerMode() == authstore.OwnerModeWarded {
+		// A long branch of a fork: what proves it is enough.
+		var bundle [][]byte
+		for _, ev := range evs {
+			bundle = append(bundle, ev.Bytes)
+		}
+		k, merr := mergeKEL(owner, heldEnvelopes(snap, owner), bundle)
+		if merr == nil && k.Report.Fork != nil {
+			if len(k.Events) == len(snap.KeyEventsOf(owner)) {
+				return nil, nil // held already
+			}
+			return nil, e.bundleFork(ctx, as, snap, evs)
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("the bundle carries key events of your owner that cannot be imported: %w, and the "+
 			"agreement was not added", err)
@@ -201,8 +228,7 @@ func planKELImport(owner string, held []authstore.KeyEvent, data []byte) (*kelIm
 	// usable and the file's copy is (keylog.Merge).
 	merged := keylog.Merge(append(all, file...))
 	if len(merged) > keylog.MaxEvents {
-		return nil, fmt.Errorf("your owner identity would have %d key events, more than %d: this version cannot check "+
-			"permissions against them; nothing was imported", len(merged), keylog.MaxEvents)
+		return nil, tooManyError(len(merged))
 	}
 	imp.res = keylog.VerifyKeyEvents(canonical.Encode(keylog.Log(merged...)))
 	code := resultCode(imp.res)

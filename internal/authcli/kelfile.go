@@ -4,12 +4,14 @@ package authcli
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/wardedhq/warded-mcp/internal/authstore"
@@ -34,7 +36,10 @@ const KELFile = "owner-kel.json"
 func KELPath(dataDir string) string { return filepath.Join(dataDir, KELFile) }
 
 // mergeKEL returns the key event log of x made of the events of the
-// sources (envelopes), merged by event id (RFC-0002 §5.9).
+// sources (envelopes), merged by event id (RFC-0002 §5.9). The first source
+// is what is held here. When they are more events than a log holds and they
+// fork, the log has only what is held and what proves the fork
+// (ownerkey.ForkProof); its Omitted counts the others.
 func mergeKEL(x string, sources ...[][]byte) (*ownerkey.KEL, error) {
 	var all []canonical.Value
 	for _, src := range sources {
@@ -50,7 +55,18 @@ func mergeKEL(x string, sources ...[][]byte) (*ownerkey.KEL, error) {
 	for _, v := range keylog.Merge(all) {
 		envs = append(envs, canonical.Encode(v))
 	}
-	return ownerkey.NewKEL(x, envs)
+	omitted := 0
+	if len(envs) > keylog.MaxEvents && len(sources) > 0 {
+		if proof := ownerkey.ForkProof(envs, len(sources[0])); proof != nil {
+			omitted, envs = len(envs)-len(proof), proof
+		}
+	}
+	k, err := ownerkey.NewKEL(x, envs)
+	if err != nil {
+		return nil, err
+	}
+	k.Omitted = omitted
+	return k, nil
 }
 
 // envelopes returns the envelopes of the events of k.
@@ -121,11 +137,44 @@ func ReplacedOwnerUsable(ss keystore.SecretStore, dataDir, x string, envs [][]by
 		return false, err
 	}
 	defer clear(it.Seed)
-	if it.IdentityDID() != x {
+	if it.IdentityDID() != x || it.Forked {
 		return false, nil
 	}
 	k, err := mergeKEL(x, envs, envelopes(readKELFile(dataDir, x)))
 	return err == nil && k.Check() == nil && it.EventIn(k) && k.Current() == ownerkey.KeyOf(it), nil
+}
+
+// KeptOwner is what becomes, once the database is gone, of the did:warded
+// owner of this install, whose key a reset keeps.
+type KeptOwner struct {
+	// Forked: its key events fork, so nothing is signed with it any more.
+	Forked bool
+	// Behind: neither the database nor owner-kel.json has the last key event
+	// that the keychain records with its key, which is of no use without it.
+	Behind bool
+}
+
+// CheckKept returns what a reset leaves of x, the did:warded owner of this
+// install: envs are the key events of the database, ss the owner item. An error
+// means that the item cannot be read; what the key events alone tell is
+// returned all the same.
+func CheckKept(ss keystore.SecretStore, dataDir, x string, envs [][]byte) (KeptOwner, error) {
+	var out KeptOwner
+	k, kerr := mergeKEL(x, envs, envelopes(readKELFile(dataDir, x)))
+	out.Forked = kerr == nil && k.Report.Fork != nil
+	it, err := ownerkey.OpenItem(ss)
+	if errors.Is(err, ownerkey.ErrNoOwner) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	defer clear(it.Seed)
+	if it.IdentityDID() == x {
+		out.Forked = out.Forked || it.Forked
+		out.Behind = kerr == nil && !it.EventIn(k)
+	}
+	return out, nil
 }
 
 // checkKELFile refuses to go on when owner-kel.json holds key events of the
@@ -148,16 +197,45 @@ func (e *Env) checkKELFile(k *ownerkey.KEL) error {
 		return nil
 	}
 	m, err := mergeKEL(k.X, envelopes(k), envelopes(f))
-	if err != nil || m.Result.Verdict == keylog.Invalid {
-		return nil // cannot happen: every event of each was checked
-	}
-	if m.Report.Fork != nil {
+	switch {
+	case err == nil && m.Report.Fork != nil && len(m.Events) == len(k.Events):
+		return nil // its fork is held; the rest did not fit (mergeKEL)
+	case err != nil || m.Result.Verdict == keylog.Invalid:
+		return fmt.Errorf("%s holds %s of your identity that this database lacks, and they do not check together with those "+
+			"of the database (%s). Nothing was signed, and the file was left as it is", KELPath(e.DataDir),
+			plural(unknown, "key event", "key events"), mergeCode(m, err))
+	case m.Report.Fork != nil:
 		return &ownerkey.KELError{Code: m.Code(), Report: m.Report, Source: ownerkey.KELFileFork}
 	}
 	return fmt.Errorf("%s holds %s of your identity that this database lacks: the database was restored from a "+
 		"backup, or the identity was rotated on another computer. Nothing was signed, and the file was left as it is. "+
 		"Restore the latest database, or take control again with your recovery codes: `warded owner recover`",
 		KELPath(e.DataDir), plural(unknown, "key event", "key events"))
+}
+
+// mergeCode says why merged key events do not check.
+func mergeCode(k *ownerkey.KEL, err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	return k.Code()
+}
+
+// replaceKELFile writes k to owner-kel.json. Events of the file that k lacks
+// are never lost: the file is copied beside it first. That happens only for a
+// branch of a fork too long to be held whole, whose proof k holds.
+func (e *Env) replaceKELFile(k *ownerkey.KEL) error {
+	path := KELPath(e.DataDir)
+	f := readKELFile(e.DataDir, k.X)
+	if f != nil && slices.ContainsFunc(f.Events, func(ev ownerkey.Event) bool { return !hasEvent(k, ev.ID) }) {
+		sum := sha256.Sum256(f.Bytes)
+		aside := fmt.Sprintf("%s-other-%x.json", strings.TrimSuffix(path, ".json"), sum[:4])
+		if err := writeFileAtomic(aside, f.Bytes); err != nil {
+			return err
+		}
+		e.printf("The key events that %s held were kept in %s.\n", KELFile, aside)
+	}
+	return writeFileAtomic(path, k.Bytes)
 }
 
 // repairKEL makes owner-kel.json hold k, the key events of the owner (a
@@ -171,7 +249,7 @@ func (e *Env) repairKEL(k *ownerkey.KEL) error {
 		return nil
 	}
 	lacked := !hasEvent(readKELFile(e.DataDir, k.X), k.Tip().ID)
-	if err := writeFileAtomic(path, k.Bytes); err != nil {
+	if err := e.replaceKELFile(k); err != nil {
 		return err
 	}
 	if k.Report.Fork != nil {
@@ -259,12 +337,27 @@ func syncDir(dir string) error {
 	return nil
 }
 
+// logBehind is the error of a database that the owner item it shows to be an
+// older one. A reset then helps only if owner-kel.json has the last key event
+// that the item records: without it, the key that reset keeps is of no use.
+func (e *Env) logBehind(snap *authstore.Snapshot, it ownerkey.Item) error {
+	x := snap.Owner()
+	k, err := mergeKEL(x, heldEnvelopes(snap, x), envelopes(readKELFile(e.DataDir, x)))
+	if err != nil || it.EventIn(k) {
+		return errLogBehindWarded
+	}
+	return fmt.Errorf("%w. The last key event of your identity (state %d), which your keychain records, is not on this "+
+		"computer: %s lacks it too. Put back the latest database, or your latest %s with `warded owner recover --kel FILE`. "+
+		"Do not run `warded reset` before that: your key and your recovery codes are of no use without that event",
+		errLogBehind, it.Sequence, KELPath(e.DataDir), KELFile)
+}
+
 // databaseBehind returns why the database is known to be older than what
 // this computer keeps beside it, or nil: the owner item in the keychain
 // records a key event that the database lacks (a rotation that kept the key
-// included), or has its current key with a newer signing-log head, or
-// owner-kel.json holds key events that the database lacks. Such a database cannot tell what became of a ceremony, so
-// nothing is finished or discarded on its word. (An item with an earlier
+// included) or a fork that it does not show, or has its current key with a newer signing-log head, or
+// owner-kel.json holds key events that the database lacks. Such a database
+// cannot tell what became of a ceremony, so nothing is finished or discarded on its word. (An item with an earlier
 // key of the identity proves nothing: `owner recover` replaces it.)
 func (e *Env) databaseBehind(snap *authstore.Snapshot) error {
 	x := snap.Owner()
@@ -277,8 +370,13 @@ func (e *Env) databaseBehind(snap *authstore.Snapshot) error {
 	}
 	ss := e.ownerSecret()
 	if it, err := ownerkey.OpenItem(ss); err == nil && it.IdentityDID() == x {
+		if k.Report.Fork == nil {
+			if err := ownerkey.Load(ss, it).RecordedFork(snap); err != nil {
+				return err
+			}
+		}
 		if !it.EventIn(k) || ownerkey.KeyOf(it) == k.Current() && ownerkey.Load(ss, it).CheckLog(snap) != nil {
-			return errLogBehindWarded
+			return e.logBehind(snap, it)
 		}
 	}
 	return e.checkKELFile(k)

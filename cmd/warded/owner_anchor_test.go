@@ -141,16 +141,23 @@ func TestPromotionCrashPoints(t *testing.T) {
 func TestOlderDatabaseAfterKeepKey(t *testing.T) {
 	h, hu := wardedOwner(t)
 	db, file0 := mustRead(t, h.p.DB()), mustRead(t, h.kelPath())
+	head0, _ := h.snapshot().LogHead()
 	h.setClock(t0.Add(time.Minute))
-	hu.fault = "promoted"
-	if r := h.runW(hu.use(0, 0, 1), cmdOwner, []string{"rotate", "--keep-key"}); !errors.Is(r.err, errCrash) {
-		t.Fatal(r.err)
-	}
-	hu.fault = ""
+	left := -1 // the keychain dies once it has the promoted item
+	h.runC(hu.use(0, 0, 1), func(c *cli) {
+		c.secretStore = func(a string) keystore.SecretStore { return deadStore{h.secrets.open(a), &left} }
+		c.fault = func(step string) error {
+			if step == "rotate:committed" {
+				left = 2
+			}
+			return nil
+		}
+	}, cmdOwner, []string{"rotate", "--keep-key"})
 	latest := h.ownerKEL().Bytes
 	h.restoreDB(db)
 	it := h.ownerItem()
-	if !bytes.Equal(mustRead(t, h.kelPath()), file0) || it.Sequence != 1 || ownerkey.KeyOf(it) != h.ownerKEL().Current() {
+	if !bytes.Equal(mustRead(t, h.kelPath()), file0) || it.Sequence != 1 || ownerkey.KeyOf(it) != h.ownerKEL().Current() ||
+		!bytes.Equal(it.LogHead, head0) {
 		t.Fatal("the scenario: only the event tells the database is older")
 	}
 	h.setClock(t0.Add(2 * time.Minute))
@@ -176,17 +183,22 @@ func TestOlderDatabaseAfterKeepKey(t *testing.T) {
 	if r := h.must(cmdStatus, nil); !strings.Contains(r.out, "older than the one recorded") {
 		t.Fatalf("status:\n%s", r.out)
 	}
-	// The way out: start again with the latest key events.
-	h.must(cmdReset, nil, "delete everything")
-	h.reinstall()
-	if r := h.runW(newHuman(), cmdOwner, []string{"init", "--warded"}); !errors.Is(r.err, ownerkey.ErrKeyNotCurrent) {
-		t.Fatalf("init with the older file: %v\n%s", r.err, r.out)
+	// The way out: start again with the latest key events, which a reset
+	// needs first.
+	if r := h.run(cmdReset, nil, "delete everything"); !errors.Is(r.err, errResetBehind) {
+		t.Fatalf("reset with the older file: %v\n%s", r.err, r.out)
 	}
 	kel := filepath.Join(t.TempDir(), "latest.json")
 	if err := os.WriteFile(kel, latest, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h.mustW(newHuman(), cmdOwner, []string{"init", "--warded", "--kel", kel})
+	if r := h.runW(hu.typer(0, 0, 1), cmdOwner, []string{"recover", "--kel", kel}); r.err == nil ||
+		!strings.Contains(r.err.Error(), "`warded reset`, then `warded owner init --warded`") {
+		t.Fatalf("recover: %v", r.err)
+	}
+	h.must(cmdReset, nil, "delete everything")
+	h.reinstall()
+	h.mustW(newHuman(), cmdOwner, []string{"init", "--warded"})
 	h.settled(2)
 }
 

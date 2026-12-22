@@ -279,6 +279,12 @@ func (e *Env) reuseWarded(ctx context.Context, as *authstore.Store, snap *authst
 	x, old, mode := it.IdentityDID(), snap.Owner(), snap.OwnerMode()
 	own := KELPath(e.DataDir)
 	sources := [][][]byte{heldEnvelopes(snap, x), envelopes(readKELFile(e.DataDir, x))}
+	if it.Forked { // whatever the files show
+		if k, err := mergeKEL(x, sources...); err == nil && k.Report.Fork != nil {
+			return e.refuseKEL(k, k.Check(), ownerkey.KELKept, "")
+		}
+		return ownerkey.Load(e.ownerSecret(), it).RecordedFork(snap)
+	}
 	from := own
 	if kelFile != "" || len(sources[0]) == 0 && len(sources[1]) == 0 {
 		if kelFile != "" {
@@ -864,7 +870,13 @@ func (e *Env) printRotated(ctx context.Context, as *authstore.Store, x string, e
 // current state.
 func (e *Env) finishRotation(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot, pb []byte) error {
 	x := snap.Owner()
-	if err := e.databaseBehind(snap); err != nil {
+	err := e.databaseBehind(snap)
+	if isFork(err) {
+		if _, ferr := e.fileFork(ctx, as, snap); ferr != nil {
+			return ferr
+		}
+	}
+	if err != nil {
 		return fmt.Errorf("the rotation prepared in this database must not be finished: it may have been finished since, "+
 			"and signing it, or another one, from an older state could fork your identity. %w. `warded owner rotate "+
 			"--abandon` drops it from this database", err)
@@ -1251,6 +1263,9 @@ func (e *Env) replacedItem(snap *authstore.Snapshot, k *ownerkey.KEL) (*ownerkey
 			"`warded reset --forget-owner` first; nothing was changed")
 	}
 	o, key := ownerkey.Load(ss, it), ownerkey.KeyOf(it)
+	if err := o.RecordedFork(snap); err != nil {
+		return nil, err
+	}
 	switch {
 	case !it.EventIn(k):
 		// They miss a rotation made with this keychain.
@@ -1270,6 +1285,16 @@ func (e *Env) replacedItem(snap *authstore.Snapshot, k *ownerkey.KEL) (*ownerkey
 	case snap.OwnerMode() != authstore.OwnerModeWarded:
 		return nil, fmt.Errorf("%s. Sign with it here with `warded owner init --warded --replace`", current)
 	case len(snap.KeyEventsOf(x)) < len(k.Events) || o.CheckLog(snap) != nil:
+		// The way out needs the latest key events in owner-kel.json: --kel may
+		// have brought them. k has those of the file too, and checks.
+		if KELFileLacks(e.DataDir, x, envelopes(k)) {
+			if err := e.replaceKELFile(k); err != nil {
+				return nil, fmt.Errorf("%s, but this database is older than it, and %s could not be written (%w): make it "+
+					"writable, then run this command again", current, KELPath(e.DataDir), err)
+			}
+			e.printf("%s holds the latest key events of your identity now (state %d): %s\n", KELFile, k.Tip().Sequence,
+				KELPath(e.DataDir))
+		}
 		return nil, fmt.Errorf("%s, but this database is older than it (probably restored from a backup), so nothing can "+
 			"be signed on it. Restore the latest database, or start again with the same identity: `warded reset`, then "+
 			"`warded owner init --warded`", current)
@@ -1326,6 +1351,12 @@ func kelReportLines(k *ownerkey.KEL) []string {
 	}
 	return out
 }
+
+// errForkNotStored: `owner migrate --from-warded` found in owner-kel.json a
+// fork whose evidence the human declined to store.
+var errForkNotStored = fmt.Errorf("%w: %s shows another rotation of your identity, and the move would replace that file. "+
+	"Nothing was signed and nothing was changed. Run `warded owner migrate --from-warded` again and approve storing the "+
+	"other rotation as evidence", ownerkey.ErrOwnerKEL, KELFile)
 
 // migrateOpts are the options of `owner migrate`.
 type migrateOpts struct {
@@ -1484,6 +1515,12 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 		return err
 	}
 	if _, ok := snap.PendingRotation(); ok {
+		if snap.OwnerMode() == authstore.OwnerModeWarded && heldFork(snap) == nil {
+			// Finishing the rotation is no way out of a fork.
+			if _, err := e.fileFork(ctx, as, snap); err != nil {
+				return err
+			}
+		}
 		if err := blocked(snap); err != nil {
 			return err
 		}
@@ -1500,15 +1537,15 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 	if o.fromWarded && heldFork(snap) == nil {
 		// The move rewrites owner-kel.json for the new owner: the fork that the
 		// file shows, if any, would be lost with it.
-		stored, err := e.fileFork(ctx, as, snap)
-		if err != nil && !isFork(err) {
+		// So nothing goes on, nor signs, without it.
+		again, err := e.fileForkAgain(ctx, as, snap)
+		if isFork(err) {
+			return errForkNotStored
+		}
+		if err != nil {
 			return err
 		}
-		if stored {
-			if snap, err = as.Snapshot(ctx); err != nil {
-				return explainTamper(err)
-			}
-		}
+		snap = again
 	}
 	forked := heldFork(snap) != nil
 	now := e.now()
@@ -1525,6 +1562,7 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 	case oldOwner.Issuer() != old || oldOwner.Warded() != o.fromWarded:
 		return ownerkey.ErrOwnerItem
 	default:
+		forked = forked || oldOwner.Item().Forked
 		err = oldOwner.Sync(snap, now.Unix())
 	}
 	if err != nil && oldOwner != nil {
@@ -1533,7 +1571,7 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 			return fmt.Errorf("%w. Without the latest database, start over with a new identity: `warded reset "+
 				"--forget-owner`, then `warded owner init --warded`", errLogBehind)
 		case errors.Is(err, ownerkey.ErrLogBehind) && o.fromWarded:
-			return errLogBehindWarded
+			return e.logBehind(snap, oldOwner.Item())
 		case errors.Is(err, ownerkey.ErrLogBehind):
 			return errLogBehind
 		}
@@ -1542,7 +1580,7 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 	canSign := true
 	if o.fromWarded {
 		k, err := ownerkey.HeldKEL(snap, old)
-		canSign = err == nil && oldOwner != nil && k.Check() == nil && k.Current() == oldOwner.KeyDID()
+		canSign = err == nil && !forked && oldOwner != nil && k.Check() == nil && k.Current() == oldOwner.KeyDID()
 	}
 	// A move with --revoke-old that stopped between MG5 and MG8 left the
 	// permissions revoked here and signed by nobody: finish it.
@@ -1555,10 +1593,12 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 	}
 	// MG2. A permission whose key was declared compromised does not count,
 	// and anyone who had that key may have made it: it is not moved. One
-	// signed on a branch of a fork is moved, listed in the dialog; so is one
-	// that only the other branch stops: whoever made that branch chose what
-	// it declares, and what this computer sealed after the fork does not
-	// count any more.
+	// signed on this computer's branch of a fork is moved, listed in the
+	// dialog; so is one that only the other branch stops: whoever made that
+	// branch chose what it declares, and what this computer sealed after the
+	// fork does not count any more. What this computer's own branch stops is
+	// not moved. When the key is lost, nothing tells which branch that is: a
+	// permission of a key that either one declares compromised is not moved.
 	judge := newKeyJudge(snap)
 	var branch keyJudge
 	onBranch := false
@@ -1582,12 +1622,17 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 			switch code := judge.code(authstore.LogDelegation, d.Bytes); {
 			case code == "":
 				reissue = append(reissue, d)
-			case code == keylog.EKELDuplicity || onBranch && branch.code(authstore.LogDelegation, d.Bytes) == "":
+			case onBranch && branch.code(authstore.LogDelegation, d.Bytes) == "",
+				!onBranch && code == keylog.EKELDuplicity && !declaredUnsealed(judge.k, d.Bytes):
 				reissue, doubtful = append(reissue, d), append(doubtful, d)
 			default:
 				dead = append(dead, d)
 			}
 		}
+	}
+	whyDead := "the key that signed them was declared compromised"
+	if forked {
+		whyDead += ", or is not one that this computer made"
 	}
 	if len(reissue) > ownerkey.CapacityV2 {
 		return fmt.Errorf("%d permissions in force would move, more than the %d a did:warded owner tracks; revoke some "+
@@ -1646,7 +1691,7 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 		body += "\n- the old owner's key is not current any more: no revocation can be signed with it."
 	}
 	if len(dead) > 0 {
-		body += "\n\nNOT moved, because they do not count any more (the key that signed them was declared compromised):"
+		body += "\n\nNOT moved, because they do not count any more (" + whyDead + "):"
 		for _, d := range dead {
 			body += "\n  " + e.moveLine(d)
 		}
@@ -1863,9 +1908,8 @@ func (e *Env) OwnerMigrate(ctx context.Context, args []string) error {
 			"grant NAME`.")
 	}
 	if len(dead) > 0 {
-		e.printf("Not moved: %s that did not count any more (the key that signed them was declared compromised). Check "+
-			"each agent before you grant them again with `warded agent grant NAME`:\n",
-			plural(len(dead), "permission", "permissions"))
+		e.printf("Not moved: %s that did not count any more (%s). Check each agent before you grant them again with `warded "+
+			"agent grant NAME`:\n", plural(len(dead), "permission", "permissions"), whyDead)
 		for _, d := range dead {
 			e.printf("  %s\n", e.moveLine(d))
 		}

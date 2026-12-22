@@ -90,11 +90,15 @@ func heldEnvelopes(snap *authstore.Snapshot, x string) [][]byte {
 
 // resolveCeremony is W1: it finishes or discards an owner ceremony that a
 // crash interrupted (resolveCandidate), then writes the revocation status
-// that an interrupted `owner migrate --revoke-old` left unwritten.
+// that an interrupted `owner migrate --revoke-old` left unwritten. It also
+// completes what a crash left out of a stored fork (recordFork).
 func (e *Env) resolveCeremony(ctx context.Context, as *authstore.Store, snap *authstore.Snapshot) (*authstore.Snapshot, error) {
 	snap, err := e.resolveCandidate(ctx, as, snap)
 	if err != nil {
 		return nil, err
+	}
+	if heldFork(snap) != nil {
+		e.recordFork(snap)
 	}
 	return e.releaseRevocation(ctx, as, snap)
 }
@@ -271,7 +275,7 @@ func (e *Env) wardedOwner(snap *authstore.Snapshot) (*ownerkey.Owner, *ownerkey.
 	k, err := ownerkey.CheckWarded(snap, o, e.now().Unix())
 	switch {
 	case errors.Is(err, ownerkey.ErrLogBehind):
-		return nil, nil, errLogBehindWarded
+		return nil, nil, e.logBehind(snap, o.Item())
 	case errors.Is(err, ownerkey.ErrKeyNotCurrent):
 		// `owner recover` is not the way out of an older database.
 		if behind := e.databaseBehind(snap); behind != nil {
@@ -613,7 +617,17 @@ func (e *Env) OwnerKELExport(ctx context.Context, args []string) error {
 		return fmt.Errorf("the key events of %s do not verify (%s %s); nothing was written", x, k.Result.Verdict, k.Code())
 	}
 	if snap.OwnerMode() == authstore.OwnerModeWarded {
-		if err := e.databaseBehind(snap); err != nil {
+		err := e.databaseBehind(snap)
+		if isFork(err) { // the fork is what the human may want to give away
+			if snap, err = e.fileForkAgain(ctx, as, snap); err != nil {
+				return fmt.Errorf("nothing was written: %w", err)
+			}
+			if k, err = ownerkey.HeldKEL(snap, x); err != nil {
+				return err
+			}
+			err = e.databaseBehind(snap)
+		}
+		if err != nil {
 			return fmt.Errorf("this database does not hold the latest key events of your identity; nothing was "+
 				"written: %w", err)
 		}

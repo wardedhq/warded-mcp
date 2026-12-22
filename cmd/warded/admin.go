@@ -420,6 +420,9 @@ func cmdReset(ctx context.Context, c *cli, args []string) error {
 	}
 	fmt.Fprintln(c.out, "Deleted. Run 'warded setup' to start over.")
 	switch {
+	case ra.blocked:
+		fmt.Fprintln(c.out, "Your owner identity stays in your keychain, BLOCKED: its key events fork, and nothing is signed with "+
+			"it any more. 'warded reset --forget-owner' removes it, so that you can create a new one.")
 	case ra.reuse != "":
 		fmt.Fprintf(c.out, "Your owner identity stays in your keychain: the next '%s' offers to reuse it, "+
 			"so that the permissions it revoked stay revoked ('warded reset --forget-owner' deletes it).\n", ra.reuse)
@@ -442,6 +445,15 @@ var errResetLastCopy = errors.New("the database that this command deletes holds 
 	"owner identity (" + authcli.KELFile + " lacks them): without them, neither the key kept in your keychain nor " +
 	"your recovery codes can be used. Run `warded owner kel export --out FILE` first, which also updates that file " +
 	"(or `warded reset --forget-owner`, which deletes the identity too); nothing was deleted")
+
+// errResetBehind: neither the database nor owner-kel.json has the last key
+// event that the keychain records with the owner's key. The next `owner init
+// --warded` would refuse to reuse that key.
+var errResetBehind = fmt.Errorf("neither the database that this command deletes nor %s has the last key event of your owner "+
+	"identity, which your keychain records with its key (they were probably restored from a backup): without it, neither "+
+	"that key nor your recovery codes can be used. Put back your latest %s with `warded owner recover --kel FILE`, or the "+
+	"latest database, first (or run `warded reset --forget-owner`, which deletes the identity too); %w", authcli.KELFile,
+	authcli.KELFile, errNothingDeleted)
 
 // errResetLastCopyOf is errResetLastCopy for an owner identity x of this
 // computer that an external one replaced: its key is still in the keychain,
@@ -481,6 +493,9 @@ type resetAuth struct {
 	// unknown is an earlier owner identity whose key may stay in a keychain
 	// that could not be read, "" for none.
 	unknown string
+	// blocked: the identity that stays in the keychain forks, and is not used
+	// again (reuse is then "").
+	blocked bool
 	// revocation is the status of a replaced owner that only the database
 	// holds, written to revocationPath before anything is deleted (nil: none).
 	revocation     []byte
@@ -490,9 +505,9 @@ type resetAuth struct {
 // resetAuthority lists, and prints, what reset deletes of the per-agent
 // permissions: the agent keys and their folder, and the owner identity
 // with --forget-owner. The owner identity is kept otherwise, so that its
-// revoked permissions stay revoked. Reset does not load it, except when
-// another owner replaced it: nothing but the item then tells whether its key
-// is still there. It returns an error when the database must not be deleted
+// revoked permissions stay revoked. Reset loads it only for a did:warded
+// owner: nothing but the item tells whether its key is still there, which key
+// event goes with it, and whether it is blocked. It returns an error when the database must not be deleted
 // yet. An install that never used per-agent permissions (used is false):
 // reset reads nothing more and prints nothing more than before.
 func (c *cli) resetAuthority(ctx context.Context, p paths.Paths, used, forgetOwner bool) (ra resetAuth, err error) {
@@ -502,6 +517,7 @@ func (c *cli) resetAuthority(ctx context.Context, p paths.Paths, used, forgetOwn
 	}
 	if used {
 		lost := "" // an earlier owner without its key, whose key events are lost
+		unread := false
 		ra.agents = agentkey.LeavesNames(p.DataDir)
 		// Best effort: an unreadable database lists no more agents (their
 		// keys are then left in the credential store).
@@ -546,9 +562,18 @@ func (c *cli) resetAuthority(ctx context.Context, p paths.Paths, used, forgetOwn
 			}
 			lacks := authcli.KELFileLacks(p.DataDir, x, events)
 			if pinned {
-				ra.reuse = "warded owner init --warded"
-				if lacks {
+				kept, kerr := authcli.CheckKept(ownerItem(), p.DataDir, x, events)
+				switch {
+				case kept.Behind && !kept.Forked:
+					return errResetBehind
+				case lacks:
 					return errResetLastCopy
+				}
+				unread = kerr != nil
+				if ra.blocked = kept.Forked; ra.blocked {
+					ra.reuse = ""
+				} else {
+					ra.reuse = "warded owner init --warded"
 				}
 				return nil
 			}
@@ -591,6 +616,16 @@ func (c *cli) resetAuthority(ctx context.Context, p paths.Paths, used, forgetOwn
 			fmt.Fprintf(c.out, "  WARNING: the database holds key events of %s, your earlier owner identity,\n  that %s "+
 				"lacks. No usable key of it is in your keychain; without these events, its recovery codes\n  cannot be used "+
 				"either. To keep them, stop here and run %s\n", lost, authcli.KELFile, exportEarlier(lost))
+		}
+		if ra.blocked {
+			fmt.Fprintln(c.out, "  WARNING: your owner identity is blocked: its key events fork, and nothing is signed with it any "+
+				"more.\n  `warded owner migrate --from-warded` moves to a new identity and signs the permissions of your agents "+
+				"again;\n  it needs the latest database, so after this command it cannot")
+		}
+		if unread {
+			fmt.Fprintf(c.out, "  WARNING: your keychain could not be read, so whether %s has the last key event that goes with your\n"+
+				"  owner key was not checked. Without that event, the key cannot be used again: unlock your keychain first\n",
+				authcli.KELFile)
 		}
 		if ra.revocation != nil {
 			fmt.Fprintf(c.out, "The revocation of the permissions of your previous owner was not written to a file yet: it is "+

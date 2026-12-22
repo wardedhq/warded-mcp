@@ -261,13 +261,18 @@ func (e *Env) AgentRevoke(ctx context.Context, args []string) error {
 		}
 	}
 
-	// What it does, before the code.
+	// What it does, before the code. A blocked owner signs nothing.
 	if a.Status == authstore.AgentRevoked {
 		if blocked(snap) != nil {
 			e.printf("Agent %s is already disabled here.\n", r.name)
 		} else {
 			e.printf("Agent %s is already disabled here; this signs its revocation again.\n", r.name)
 		}
+	}
+	unsigned := blocked(snap) != nil || isFork(e.databaseBehind(snap))
+	if unsigned {
+		e.printf("The key events of your owner identity fork, so no revocation can be signed: this disables %s on this "+
+			"computer only. The copies that others hold are not revoked.\n", r.name)
 	}
 	if r.grantsOnly {
 		e.printf("This revokes the permissions %s holds, now:\n", r.name)
@@ -295,12 +300,16 @@ func (e *Env) AgentRevoke(ctx context.Context, args []string) error {
 			}
 			e.printf("  %s, %s\n", plural(max(liveConsents, 1), "consent delegation", "consent delegations"), lead)
 			for _, x := range agreements {
+				if unsigned {
+					e.printf("    %s with %s: no signed revocation tells them.\n", x.h.title(), x.with)
+					continue
+				}
 				e.printf("    %s with %s: it will no longer count as accepted by you, for anyone who receives this "+
 					"revocation (including for the past).\n", x.h.title(), x.with)
 			}
 		}
 	}
-	if sel.ended > 0 {
+	if sel.ended > 0 && !unsigned {
 		them := "them"
 		if sel.ended == 1 {
 			them = "it"
@@ -428,7 +437,7 @@ func (e *Env) signRevocation(ctx context.Context, as *authstore.Store, mode stri
 		if now, serr := as.Snapshot(ctx); serr == nil && blocked(now) != nil {
 			// Held before, or stored just now: the agent is revoked here, and
 			// nothing is signed with the identity.
-			e.blockedRevocation(r, rows)
+			e.blockedRevocation(now, r, rows)
 			return nil
 		}
 		if err != nil {
@@ -453,12 +462,7 @@ func (e *Env) signRevocation(ctx context.Context, as *authstore.Store, mode stri
 			"see docs/authority.md#recovery", r.name, err)
 	}
 	if snap, err := as.Snapshot(ctx); err == nil {
-		// Only the owner's own delegations count against its keychain item
-		// (after `owner migrate`, the agent may also hold the old owner's).
-		rows = slices.DeleteFunc(slices.Clone(rows), func(row authstore.Revoked) bool {
-			d, ok := snap.Delegation(row.ID)
-			return ok && d.Issuer != snap.Owner()
-		})
+		rows = ownRows(snap, rows)
 	}
 	if err := o.RecordRevoked(rows, now.Unix()); err != nil {
 		return fmt.Errorf("%s is disabled here, but the keychain could not record the revoked permissions: %w", r.name, err)

@@ -399,7 +399,8 @@ rm "$(which warded)"
 revoked stay revoked; `warded reset --forget-owner` deletes them too. It
 refuses while a rotation of the owner is not finished, or while the database
 holds the only copy of key events of the owner or of a revocation that it
-cannot write to a file.
+cannot write to a file, or when the last key event of the owner is not on
+this computer.
 
 You can also remove the device from your phone under Linked devices.
 

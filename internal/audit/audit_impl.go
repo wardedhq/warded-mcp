@@ -50,6 +50,7 @@ var knownKinds = map[string]struct{}{
 	KindAuthorityDenied:  {},
 	KindAgentAdded:       {},
 	KindAgentRevoked:     {},
+	KindAuthorityPreview: {},
 }
 
 // appendMu serializes appends within the process; the IMMEDIATE transaction

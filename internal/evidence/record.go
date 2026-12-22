@@ -32,10 +32,20 @@ const (
 	OutcomeDeclined = "declined" // the human did not approve
 	OutcomeNotSent  = "not_sent" // approved, then refused at re-verification
 	OutcomeExecuted = "executed" // the gateway executed the operation
+	// OutcomeObserved is the outcome of every preview record: the decision
+	// did not affect the call, which ran under the off-mode rules. What
+	// happened to it is in the audit log (send.* entries name the record).
+	OutcomeObserved = "observed"
 )
 
-// ModeRequire is the only mode records are written in.
-const ModeRequire = "require"
+// Modes records are written in.
+const (
+	// ModeRequire: the gateway acted on the decision.
+	ModeRequire = "require"
+	// ModePreview: the gateway checked the call as require mode would
+	// and recorded the decision without acting on it.
+	ModePreview = "preview"
+)
 
 // Record is one decision. Empty strings are written as null.
 type Record struct {
@@ -96,11 +106,55 @@ func (r Record) ID() string { return canonical.HashRef(TagRecordID, r.Value()) }
 // ErrRecord means bytes are not a decision record of this version.
 var ErrRecord = errors.New("evidence: not a warded-mcp.decision record")
 
+// ErrInconsistent means a record's members contradict each other: its mode
+// is neither require nor preview, or its outcome is observed while its
+// mode is not preview, or the reverse.
+var ErrInconsistent = errors.New("evidence: inconsistent decision record")
+
+// Consistent returns an error wrapping ErrInconsistent when the record's
+// mode and outcome do not go together: a record is written in mode require
+// or preview, and its outcome is observed if and only if its mode is
+// preview.
+func (r Record) Consistent() error {
+	switch r.Mode {
+	case ModeRequire, ModePreview:
+	default:
+		return fmt.Errorf("%w: mode %q", ErrInconsistent, r.Mode)
+	}
+	if (r.Mode == ModePreview) != (r.Outcome == OutcomeObserved) {
+		return fmt.Errorf("%w: mode %s with outcome %s", ErrInconsistent, r.Mode, r.Outcome)
+	}
+	return nil
+}
+
+// Code returns the code of the decision a record declares: the gateway's
+// code, else the verifier's ("" for a decision that let the call proceed).
+func (r Record) Code() string {
+	if r.GatewayCode != "" {
+		return r.GatewayCode
+	}
+	return r.Error
+}
+
+// PreviewText describes a preview record for a person: what require mode
+// would have done with the call.
+func (r Record) PreviewText() string {
+	switch code := r.Code(); {
+	case code != "":
+		return "preview: would refuse (" + code + ")"
+	case r.Verdict == "VALID":
+		return "preview: would allow"
+	}
+	return "preview: would refuse"
+}
+
 var recordMembers = []string{"type", "version", "at", "gateway", "owner", "agent", "tool", "mode", "phase",
 	"request_id", "bundle_sha256", "verdict", "error", "gateway_code", "outcome"}
 
 // ParseRecord parses the canonical bytes of a record. It accepts only
-// bytes that Encode would produce for the record it returns.
+// bytes that Encode would produce for the record it returns. A record
+// whose members contradict each other (Consistent) is returned with an
+// error wrapping ErrInconsistent.
 func ParseRecord(b []byte) (Record, error) {
 	v, err := canonical.Parse(b)
 	if err != nil {
@@ -153,6 +207,9 @@ func ParseRecord(b []byte) (Record, error) {
 	}
 	if string(r.Encode()) != string(b) {
 		return Record{}, ErrRecord
+	}
+	if err := r.Consistent(); err != nil {
+		return r, err
 	}
 	return r, nil
 }

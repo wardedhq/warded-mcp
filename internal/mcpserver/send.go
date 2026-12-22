@@ -208,12 +208,34 @@ func (h *handlers) sendMessage(ctx context.Context, req *mcp.CallToolRequest, in
 			return h.refuse(ctx, d), zero, nil
 		}
 	}
+	// Preview mode: the check of require mode, made once after the send
+	// lock (pv), narrowed by the recipient and lifetime rules, and recorded
+	// once: at the first exit below, or just before the prompt. Nothing
+	// reads it to decide; d stays nil.
+	var pv *gate.Decision
+	observed := false
+	observe := func() {
+		if !observed {
+			observed = true
+			h.previewRecord(ctx, pv)
+		}
+	}
+	// noted are the audit details of the observation of the first leg of a
+	// multi-round-trip send, for the send.* entries of its retry.
+	var noted []string
+	pvExtras := func() []string {
+		if pv != nil {
+			return previewExtras(pv)
+		}
+		return noted
+	}
 	// stop ends a call that the gate let through and that something else
 	// stops before the human is asked.
 	stop := func(res *mcp.CallToolResult) (*mcp.CallToolResult, SendMessageOut, error) {
 		if d != nil {
 			h.abandon(ctx, d)
 		}
+		observe()
 		return withDecision(res, d), zero, nil
 	}
 
@@ -244,6 +266,12 @@ func (h *handlers) sendMessage(ctx context.Context, req *mcp.CallToolRequest, in
 			return h.refuse(ctx, d), zero, nil
 		}
 	}
+	// Preview mode, for a first presentation: a call that started in
+	// require mode keeps its checks (d), and a multi-round-trip retry
+	// carries an answer to a call already observed.
+	if d == nil && p.SendMode() == policy.AuthorityPreview && (req == nil || req.Params == nil || req.Params.RequestState == "") {
+		pv = h.previewCheck(ctx, req, gate.Call{Tool: profile.ToolSendMessage, To: to, Text: in.Text, Phase: gate.PhaseFirst})
+	}
 	if !p.WriteEnabled {
 		return stop(errResult("%v. Nothing was sent. Only the user can enable sending, in a terminal.", policy.ErrReadOnly))
 	}
@@ -259,6 +287,9 @@ func (h *handlers) sendMessage(ctx context.Context, req *mcp.CallToolRequest, in
 	// distinct resources).
 	if d != nil && !d.Allows(chatid.Resource(rcpt.JID)) {
 		return h.refuse(ctx, d.With(profile.ErrReqRecipient)), zero, nil
+	}
+	if pv.OK() && !pv.Allows(chatid.Resource(rcpt.JID)) {
+		pv = pv.With(profile.ErrReqRecipient)
 	}
 	now := time.Now()
 	hour, err := h.sentCount(ctx, now.Add(-policy.Hour))
@@ -300,6 +331,10 @@ func (h *handlers) sendMessage(ctx context.Context, req *mcp.CallToolRequest, in
 			return h.refuse(ctx, d.With(profile.ErrReqLifetime)), zero, nil
 		}
 	}
+	if pv.OK() && pv.ExpiresAt.Sub(h.clock()) < profile.MinLifetimeForPrompt {
+		pv = pv.With(profile.ErrReqLifetime)
+	}
+	observe()
 	// claim records, before a prompt shown in this call, that the request
 	// is being confirmed: it can never reach a human twice.
 	claim := func() *mcp.CallToolResult {
@@ -333,6 +368,9 @@ func (h *handlers) sendMessage(ctx context.Context, req *mcp.CallToolRequest, in
 				if err != nil {
 					return stop(errResult("internal error; nothing was sent"))
 				}
+				if pv != nil {
+					h.pending.note(state, previewExtras(pv))
+				}
 				if d != nil {
 					if err := h.d.Gate.Pend(ctx, d, state); err != nil {
 						h.pending.drop(state)
@@ -357,7 +395,10 @@ func (h *handlers) sendMessage(ctx context.Context, req *mcp.CallToolRequest, in
 			if d != nil {
 				requestID = d.RequestID
 			}
-			ok := h.pending.take(req.Params.RequestState, draftHash(draft), now, requestID)
+			ok, extras := h.pending.takeNoted(req.Params.RequestState, draftHash(draft), now, requestID)
+			if ok {
+				noted = extras
+			}
 			resp, _ := req.Params.InputResponses[elicitID].(*mcp.ElicitResult)
 			answer := ok && accepted(resp)
 			elicit = func(context.Context, string) (bool, error) {
@@ -422,7 +463,8 @@ func (h *handlers) sendMessage(ctx context.Context, req *mcp.CallToolRequest, in
 			reason = "error"
 			h.d.Log.Warn().Err(err).Str("to", logx.Redact(rcpt.JID)).Msg("confirmation failed")
 		}
-		_ = h.appendAudit(ctx, audit.KindSendDeclined, auditDetail(rcpt.JID, in.Text, "reason="+reason))
+		_ = h.appendAudit(ctx, audit.KindSendDeclined, auditDetail(rcpt.JID, in.Text,
+			append([]string{"reason=" + reason}, pvExtras()...)...))
 		if d != nil {
 			actx, cancel := detached(ctx, bookkeepingTimeout)
 			if err := h.d.Gate.Declined(actx, d); err != nil {
@@ -456,7 +498,8 @@ func (h *handlers) sendMessage(ctx context.Context, req *mcp.CallToolRequest, in
 	// the message is not sent (the audit trail and the rate limits must
 	// never miss a message).
 	if approved == nil {
-		if err := h.appendAudit(ctx, audit.KindSendApproved, auditDetail(rcpt.JID, in.Text, "channel="+cd.Channel())); err != nil {
+		if err := h.appendAudit(ctx, audit.KindSendApproved, auditDetail(rcpt.JID, in.Text,
+			append([]string{"channel=" + cd.Channel()}, pvExtras()...)...)); err != nil {
 			return errResult("NOT SENT: warded could not record the approval in its audit log. Nothing was sent; tell the user."), zero, nil
 		}
 	} else {
@@ -478,7 +521,7 @@ func (h *handlers) sendMessage(ctx context.Context, req *mcp.CallToolRequest, in
 				ns), zero, nil
 		}
 	}
-	extras := sendExtras(approved, "")
+	extras := pvExtras()
 	if approved != nil {
 		extras = sendExtras(approved, approved.RecordID)
 	}
@@ -534,6 +577,9 @@ type pendingEntry struct {
 	// signed request the confirmation is for.
 	agent     string
 	requestID string
+	// noted is set in preview mode: the audit details naming the record of
+	// the observation of the call that opened the confirmation.
+	noted []string
 }
 
 const (
@@ -598,21 +644,42 @@ func (s *pendingStore) drop(state string) {
 	delete(s.m, state)
 }
 
+// note attaches the audit details of preview mode's observation to the
+// confirmation state opened (kept server-side: the state stays a random
+// nonce, as in off mode).
+func (s *pendingStore) note(state string, noted []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e, ok := s.m[state]; ok {
+		e.noted = noted
+		s.m[state] = e
+	}
+}
+
 // take consumes state and reports whether it was valid for hash and, in
 // require mode (requestID set), for the same signed request.
 func (s *pendingStore) take(state string, hash [32]byte, now time.Time, requestID string) bool {
+	ok, _ := s.takeNoted(state, hash, now, requestID)
+	return ok
+}
+
+// takeNoted is take, and returns what note attached to a valid state.
+func (s *pendingStore) takeNoted(state string, hash [32]byte, now time.Time, requestID string) (bool, []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e, ok := s.m[state]
 	if !ok {
-		return false
+		return false, nil
 	}
 	delete(s.m, state)
 	if now.Sub(e.created) > confirm.TTL {
-		return false
+		return false, nil
 	}
 	if requestID != "" && subtle.ConstantTimeCompare([]byte(e.requestID), []byte(requestID)) != 1 {
-		return false
+		return false, nil
 	}
-	return subtle.ConstantTimeCompare(e.hash[:], hash[:]) == 1
+	if subtle.ConstantTimeCompare(e.hash[:], hash[:]) != 1 {
+		return false, nil
+	}
+	return true, e.noted
 }

@@ -456,6 +456,17 @@ func (e *Env) afterGrant(ctx context.Context, readJIDs, sendJIDs []string) error
 				e.chatLabel(chatid.Resource(j)))
 		}
 	}
+	// In preview, a note only: the offer below turns require on from off.
+	for _, k := range []struct {
+		granted bool
+		mode    policy.AuthorityMode
+		kind    string
+	}{{len(sendJIDs) > 0, p.SendMode(), "send"}, {len(readJIDs) > 0, p.ReadMode(), "read"}} {
+		if k.granted && k.mode == policy.AuthorityPreview {
+			e.printf("Per-agent permissions are in preview for %ss: they are checked and recorded, not enforced "+
+				"(`warded policy authority %s require` enforces them).\n", k.kind, k.kind)
+		}
+	}
 	send := len(sendJIDs) > 0 && p.SendMode() == policy.AuthorityOff
 	read := len(readJIDs) > 0 && p.ReadMode() == policy.AuthorityOff
 	if !send && !read {

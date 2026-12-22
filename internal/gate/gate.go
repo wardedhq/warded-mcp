@@ -9,8 +9,10 @@
 // decision. A VALID result is necessary, never sufficient: the caller
 // still applies the policy, the limits and the human confirmation.
 //
-// The gate only runs in require mode. In off mode it is never consulted
-// and the request metadata of a call is never parsed.
+// The gate runs in require mode, and in preview mode, where the same check
+// is only observed (Observe): it is recorded and never acted on. In off
+// mode it is never consulted and the request metadata of a call is never
+// parsed.
 package gate
 
 import (
@@ -107,6 +109,9 @@ type Decision struct {
 	Salt []byte
 	// RecordID is the decision record written for the call, if any.
 	RecordID string
+	// Mode is the mode the decision is recorded in: evidence.ModePreview
+	// for a preview observation (set by Observe), else require.
+	Mode string
 
 	claimed bool // the request is claimed by this call (request_seen)
 }

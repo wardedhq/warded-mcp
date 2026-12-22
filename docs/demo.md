@@ -134,8 +134,14 @@ These are covered by tests, and can be shown on a live install:
   holds the WhatsApp connection; the second serves stored messages, and its
   sends report that WhatsApp is not connected (`internal/mcpserver`
   `TestRequireTwoInstances`). In scene 2, `reader` runs that way.
-- **Preview mode** (checks and records without refusing) is planned for
-  M5.1. It is not in this version.
+- **Preview mode.** `warded policy authority send preview`: every send is
+  checked as `require` would check it and recorded, but nothing is
+  refused and the AI app sees exactly what it sees in `off`;
+  `warded status` then shows what `require` would have refused, and
+  `warded evidence verify` shows each record as `preview: would allow` or
+  `preview: would refuse (E_SCOPE)` (`internal/mcpserver`
+  `TestPreviewMatrix`, `cmd/warded` `TestEvidencePreview`). See
+  [Preview](authority.md#preview).
 
 ## Recording the live demo
 

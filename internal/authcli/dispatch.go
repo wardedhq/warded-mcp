@@ -23,7 +23,7 @@ var (
 		"agent run NAME                    relay for your AI app's configuration (instead of serve)",
 		"agreement add|list|remove|bundle  manage Warded agreements",
 		"status add FILE                   add a revocation status signed elsewhere (DID-only mode)",
-		"policy authority send|read require|off   turn per-agent permission checks on or off",
+		"policy authority send|read off|preview|require   per-agent permission checks: none, recorded only, or enforced",
 		"evidence export|verify            export or re-check decision records",
 	}
 )

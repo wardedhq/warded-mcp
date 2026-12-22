@@ -159,6 +159,52 @@ that retry is refused by the checks above (a revoke meanwhile, for
 example), the request is used up and your answer recorded all the same:
 an approval as `not_sent`, a decline as `declined`.
 
+## Preview
+
+In mode `preview` (`warded policy authority send|read preview`), the
+check above runs where `require` runs it, and nothing acts on it. The
+allowlists and the user's approval authorize every call, as in `off`.
+
+- **One check per call.** A read is checked when it arrives, with steps 1
+  to 11. A send is checked after it waits for the send lock, and only on
+  its first presentation: a multi-step confirmation's retry, which carries
+  the user's answer, is neither checked nor recorded. An allowed send is
+  then checked against the alias rule (`E_REQ_RECIPIENT`) and the lifetime
+  left (`E_REQ_LIFETIME`, under 60 s), and recorded once: just before its
+  dialog, or when the call stops earlier.
+- **Nothing is visible to the AI app.** The result, `isError`, `_meta`,
+  `tools/list`, the instructions, the server's log and the point at which
+  a call is refused are those of `off`, and so is the dialog. A model
+  therefore learns nothing about the limits of its permissions.
+- **Single use.** An allowed check uses the request up, in the same
+  transaction as its record, and so does an `E_REQ_LIFETIME` check. Other
+  checks use nothing. Presented again, a request checked as allowed is
+  recorded `E_REQ_REPLAY`; presented under `require`, it is refused
+  `E_REQ_REPLAY`.
+- **Records.** Mode `preview`, phase `first`, outcome `observed`, and
+  otherwise exactly what `require` would have recorded for the same check
+  ([EVIDENCE.md](EVIDENCE.md)). A check that is not allowed also writes an
+  `authority.preview` audit entry, with the detail of `authority.denied`.
+  These share the cap of the refusals of `require` (30 a minute per agent,
+  then one count); an allowed check is always recorded.
+- **Failures never block.** If preview cannot check or record a call, the
+  call runs as in `off`, `warded serve` logs the error, and an
+  `authority.preview` entry counts it (`code=E_REQ_INTERNAL`, `unchecked=N`,
+  at most one a minute) for `warded status`.
+
+Preview has no second check before a dialog, no check just before a send,
+and no check of a retry. It therefore does not report:
+
+- the refusals that `require` makes after the user approved (`NOT SENT`,
+  for example after a revoke while the dialog was open);
+- retries;
+- how `require` narrows the set operations (`list_chats`, and
+  `search_messages` without a chat) to the permission's resources: their
+  results stay those of the policy.
+
+A build without preview refuses a policy that holds it ("invalid
+per-agent permission mode"); it never reads it as `off` or `require`.
+
 ## Codes
 
 Gateway codes (every other refusal carries the verifier's code):
@@ -223,6 +269,6 @@ message.
 
 ## Records
 
-When the checks are on, every decision is recorded as a
-`warded-mcp.decision` record next to the exact bundle bytes it was verified
-on. See [EVIDENCE.md](EVIDENCE.md).
+When the checks are on (`require` or `preview`), every decision is recorded
+as a `warded-mcp.decision` record next to the exact bundle bytes it was
+verified on. See [EVIDENCE.md](EVIDENCE.md).

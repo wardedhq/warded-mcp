@@ -337,7 +337,7 @@ func TestAuthorityUsage(t *testing.T) {
 	if code := run(context.Background(), c, []string{"help"}); code != exitOK {
 		t.Fatal(code)
 	}
-	wantIn(t, out.String(), "owner init [--did DID]", "agent grant NAME ...", "policy authority send|read require|off",
+	wantIn(t, out.String(), "owner init [--did DID]", "agent grant NAME ...", "policy authority send|read off|preview|require",
 		"Per-agent permissions (optional; off unless you turn them on)")
 }
 

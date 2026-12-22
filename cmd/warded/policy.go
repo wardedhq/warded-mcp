@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wardedhq/warded-mcp/internal/authcli"
 	"github.com/wardedhq/warded-mcp/internal/policy"
 )
 
@@ -165,11 +166,13 @@ func wideningChanges(a, b policy.Policy, describe func(jid string) string) []str
 	if keepsLonger(a.RetentionDays, b.RetentionDays) {
 		out = append(out, fmt.Sprintf("message retention: %s -> %s days", retention(a.RetentionDays), retention(b.RetentionDays)))
 	}
+	// Leaving require widens, whatever the new mode (preview refuses
+	// nothing).
 	if a.SendMode() == policy.AuthorityRequire && b.SendMode() != policy.AuthorityRequire {
-		out = append(out, "per-agent permission checks for sends: require -> off")
+		out = append(out, "per-agent permission checks for sends: require -> "+string(b.SendMode()))
 	}
 	if a.ReadMode() == policy.AuthorityRequire && b.ReadMode() != policy.AuthorityRequire {
-		out = append(out, "per-agent permission checks for reads: require -> off")
+		out = append(out, "per-agent permission checks for reads: require -> "+string(b.ReadMode()))
 	}
 	return out
 }
@@ -464,7 +467,7 @@ func renderPolicy(w io.Writer, p policy.Policy) {
 	fmt.Fprintf(w, "retention days:   %s\n", retention(p.RetentionDays))
 	// Shown only when on, so the output is unchanged for everyone else.
 	if p.SendMode() != policy.AuthorityOff || p.ReadMode() != policy.AuthorityOff {
-		fmt.Fprintf(w, "per-agent permissions: sends %s, reads %s\n", p.SendMode(), p.ReadMode())
+		fmt.Fprintf(w, "per-agent permissions: sends %s, reads %s\n", authcli.ModeText(p.SendMode()), authcli.ModeText(p.ReadMode()))
 	}
 }
 

@@ -65,7 +65,14 @@ also:
   than the signed request itself);
 - a signed request executed twice;
 - a confirmation prompt shown for a request that is refused;
-- the owner key loaded by `warded serve` or by `warded agent run`;
+- the owner key, the next owner key (`owner-key-next`) or a recovery code
+  loaded by `warded serve` or by `warded agent run`;
+- a recovery code of a `did:warded` owner held here written anywhere
+  (terminal, database, audit log, files) outside the system dialogs of a
+  default build;
+- two rotations of one state signed by the gateway (a fork of its own
+  making), or a signature with a key that is not the current key of the
+  owner's key events;
 - any MCP path that obtains, changes, enrolls or revokes a permission, a
   status, an agreement or a key event;
 - message text in a decision record, a request bundle or an evidence pack.
@@ -84,5 +91,8 @@ Out of scope:
   [docs/authority.md](docs/authority.md): programs running as the same
   user acting within an agent's grants, records being the gateway's
   declarations, retroactive revocation, chat identifiers in permissions
-  and packs, whole-file rollback of the database, and the owner key's lack
-  of rotation.
+  and packs, whole-file rollback of the database, a `did:key` owner's
+  lack of rotation, and, for a `did:warded` owner, recovery codes typed on
+  a compromised computer, a consistent restore of the whole machine, and
+  the statements a stolen key can still sign for whoever lacks the newer
+  key events.

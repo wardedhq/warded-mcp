@@ -14,6 +14,7 @@ import (
 	"github.com/wardedhq/warded-mcp/internal/authstore"
 	"github.com/wardedhq/warded-mcp/internal/keystore"
 	"github.com/wardedhq/warded-mcp/internal/profile"
+	"github.com/wardedhq/warded/protocol/keylog"
 )
 
 func checkName(name string) error {
@@ -36,6 +37,13 @@ func (e *Env) AgentAdd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	// It creates the owner too when there is none, and replaces whatever key
+	// the keychain holds under this name: two of them must not run at once.
+	release, err := e.lockOwner()
+	if err != nil {
+		return err
+	}
+	defer release()
 	snap, _, err := e.snapshot(ctx, as)
 	if err != nil {
 		return err
@@ -58,7 +66,7 @@ func (e *Env) AgentAdd(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		owner = o.DID()
+		owner = o.Issuer()
 	} else if err := e.ConfirmCode(lead); err != nil {
 		return err
 	}
@@ -76,6 +84,9 @@ func (e *Env) AgentAdd(ctx context.Context, args []string) error {
 		return fmt.Errorf("create the key of agent %s: %w", name, err)
 	}
 	err = as.Update(ctx, "agent added: "+name, func(tx *authstore.Tx) error {
+		if _, ok := tx.Before.Agent(name); ok {
+			return fmt.Errorf("agent %s was added meanwhile; nothing was changed", name)
+		}
 		if err := tx.PutAgent(authstore.Agent{Name: name, DID: ag.DID(), Account: keystore.AgentAccountFor(e.DataDir,
 			e.PlatformDefault, name), Status: authstore.AgentEnabled, CreatedAt: e.now().Unix()}); err != nil {
 			return err
@@ -115,7 +126,7 @@ func (e *Env) AgentList(ctx context.Context, args []string) error {
 		e.println("No agents. Add one with `warded agent add NAME`.")
 		return nil
 	}
-	now := e.now()
+	now, judge := e.now(), newKeyJudge(snap)
 	tw := tabwriter.NewWriter(e.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "NAME\tSTATUS\tPERMISSIONS\tENDS")
 	for _, a := range snap.Agents {
@@ -124,11 +135,15 @@ func (e *Env) AgentList(ctx context.Context, args []string) error {
 			continue
 		}
 		perms := agentPerms(snap, a, now)
-		ends := "—"
-		if end, ok := latestEnd(perms); ok {
+		alive := judge.counting(perms)
+		ends, what := "—", e.summary(alive)
+		if end, ok := latestEnd(alive); ok {
 			ends = e.ends(end)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", a.Name, a.Status, e.summary(perms), ends)
+		if code, n := judge.dead(perms); n > 0 {
+			what += fmt.Sprintf(" (%d more, not counting: %s)", n, notCounting(code, n))
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", a.Name, a.Status, what, ends)
 	}
 	return tw.Flush()
 }
@@ -164,12 +179,29 @@ func (e *Env) AgentShow(ctx context.Context, args []string) error {
 		return nil
 	}
 	e.println("Permissions:")
+	judge := newKeyJudge(snap)
+	// A permission that is not revoked can still count for nothing: the
+	// gate refuses it.
+	noteDead := func(p perm) {
+		code := judge.code(authstore.LogDelegation, p.Row.Bytes)
+		if code == "" {
+			return
+		}
+		e.printf("      DOES NOT COUNT ANY MORE: %s", notCounting(code, 1))
+		if snap.OwnerMode() == authstore.OwnerModeWarded && code == keylog.EKeyCompromised && heldFork(snap) == nil {
+			for _, c := range againCommands(snap, []authstore.Delegation{p.Row}) {
+				e.printf("; sign it again with `%s`", c)
+			}
+		}
+		e.println()
+	}
 	for _, p := range perms {
 		if p.Row.Kind == authstore.KindConsent {
 			e.printf("  %s  accept %s for you\n", shortID(p.Row.ID), agreementLabel(snap, p.Row.Agreement))
 			e.printf("      from %s %s; ends %s; must be renewed every %s\n",
 				unixTime(p.Row.NotBefore).In(e.loc()).Format("2006-01-02 15:04"), originLabel(p.Row.Origin), e.ends(p.end()),
 				FormatDuration(durSecs(p.MaxAge)))
+			noteDead(p)
 			continue
 		}
 		var chats []string
@@ -189,6 +221,7 @@ func (e *Env) AgentShow(ctx context.Context, args []string) error {
 		e.printf("      from %s %s; ends %s; must be renewed every %s\n",
 			unixTime(p.Row.NotBefore).In(e.loc()).Format("2006-01-02 15:04"), originLabel(p.Row.Origin), e.ends(p.end()),
 			FormatDuration(durSecs(p.MaxAge)))
+		noteDead(p)
 	}
 	return nil
 }

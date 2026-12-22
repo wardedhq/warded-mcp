@@ -35,7 +35,8 @@ func (s *Snapshot) Owner() string {
 	return v
 }
 
-// OwnerMode returns OwnerModeKey or OwnerModeDID, "" when no owner is pinned.
+// OwnerMode returns the owner mode (OwnerModeKey, OwnerModeDID or
+// OwnerModeWarded), "" when no owner is pinned.
 func (s *Snapshot) OwnerMode() string {
 	v, _ := s.Setting(SettingOwnerMode)
 	return v
@@ -77,6 +78,25 @@ func (s *Snapshot) Delegation(id string) (Delegation, bool) {
 	return Delegation{}, false
 }
 
+// KeyEventsOf returns the key events held for the did:warded identity x,
+// by id.
+func (s *Snapshot) KeyEventsOf(x string) []KeyEvent {
+	var out []KeyEvent
+	for _, k := range s.KeyEvents {
+		if k.Identity == x {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// PendingRotation returns the payload of the rotation of the owner that is
+// prepared and not yet committed, and whether there is one.
+func (s *Snapshot) PendingRotation() ([]byte, bool) {
+	v, ok := s.Settings[SettingPendingRotation]
+	return v, ok
+}
+
 // IsRevoked reports whether this install revoked id.
 func (s *Snapshot) IsRevoked(id string) bool {
 	for _, r := range s.Revoked {
@@ -111,7 +131,7 @@ func (s *Snapshot) checkLog() error {
 			if len(e.Prev) != sha256.Size {
 				return ErrTampered
 			}
-		case e.Kind == LogDelegation || e.Kind == LogStatus:
+		case e.Kind == LogDelegation || e.Kind == LogStatus || e.Kind == LogKeyEvent:
 			if !bytes.Equal(e.Prev, prev) {
 				return ErrTampered
 			}

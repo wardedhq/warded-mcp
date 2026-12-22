@@ -24,9 +24,13 @@ import (
 
 // record returns the decision record of d with outcome.
 func (g *Gate) record(d *Decision, outcome string) evidence.Record {
+	mode := d.Mode
+	if mode == "" {
+		mode = evidence.ModeRequire
+	}
 	r := evidence.Record{
 		At: d.At, Gateway: g.gateway, Owner: d.Owner, Agent: d.AgentDID, Tool: d.Tool,
-		Mode: evidence.ModeRequire, Phase: string(d.Phase), RequestID: d.RequestID, Outcome: outcome,
+		Mode: mode, Phase: string(d.Phase), RequestID: d.RequestID, Outcome: outcome,
 	}
 	if d.Bundle != nil {
 		r.BundleSHA256 = authstore.BlobSHA256(d.Bundle)
@@ -79,9 +83,9 @@ func (g *Gate) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	return nil
 }
 
-// deniedDetail is the detail of an authority.denied entry. It names the
-// agent only when the request's signature verified and its issuer is
-// enrolled.
+// deniedDetail is the detail of an authority.denied entry, and of an
+// authority.preview entry. It names the agent only when the request's
+// signature verified and its issuer is enrolled.
 func deniedDetail(d *Decision, recordID string, extra ...string) string {
 	parts := []string{"code=" + d.Code, "tool=" + d.Tool, "agent=" + orDash(d.Agent), "phase=" + string(d.Phase),
 		"request=" + orDash(d.RequestID), "record=" + orDash(recordID)}
@@ -111,7 +115,7 @@ func (d *Decision) limitKey() string {
 // record are written, unless the agent's refusals of this minute are
 // capped. It sets d.RecordID when a record was written.
 func (g *Gate) Refuse(ctx context.Context, d *Decision) error {
-	write, mark := g.limit.allow(d.limitKey(), d.At)
+	write, mark := g.limit.allow(d.limitKey(), limitClass(audit.KindAuthorityDenied, d), d.At)
 	d.RecordID = ""
 	lifetime := d.Code == profile.ErrReqLifetime && d.RequestID != "" && !d.claimed
 	if !write && !d.claimed && !lifetime {
@@ -150,6 +154,83 @@ func (g *Gate) Refuse(ctx context.Context, d *Decision) error {
 	})
 	if err == nil {
 		d.RecordID = recordID
+	}
+	return err
+}
+
+// Observe records a preview observation: pv is the check of a first
+// presentation (Check with PhaseFirst) in preview mode, possibly narrowed
+// by the caller (E_REQ_RECIPIENT, E_REQ_LIFETIME), and the call runs under
+// the off-mode rules whatever it says. In one transaction:
+//   - an OK observation consumes its request, so that it can never run
+//     again, in preview or in require mode; if another presentation used
+//     it first, the observation becomes E_REQ_REPLAY;
+//   - an E_REQ_LIFETIME observation consumes its request too, as Refuse
+//     does; any other observation that is not OK consumes nothing;
+//   - the record is written, mode preview and outcome observed;
+//   - an observation that is not OK appends an authority.preview entry.
+//
+// Observations that are not OK share the cap of the refusals (records and
+// entries alike); OK observations are always recorded, each with the
+// request it consumed. Observe sets pv.Mode, and pv.RecordID when a record
+// was written. An error means that nothing was recorded or consumed.
+func (g *Gate) Observe(ctx context.Context, pv *Decision) error {
+	if pv == nil || pv.Phase != PhaseFirst || pv.claimed {
+		return errors.New("gate: preview observes first presentations only")
+	}
+	pv.Mode, pv.RecordID = evidence.ModePreview, ""
+	var (
+		write bool
+		mark  string
+	)
+	lifetime := func() bool { return pv.Code == profile.ErrReqLifetime && pv.RequestID != "" }
+	if !pv.OK() {
+		if write, mark = g.limit.allow(pv.limitKey(), limitClass(audit.KindAuthorityPreview, pv), pv.At); !write && !lifetime() {
+			return nil
+		}
+	}
+	var recordID string
+	err := g.inTx(ctx, func(tx *sql.Tx) error {
+		switch {
+		case pv.OK():
+			err := authstore.InsertSeen(ctx, tx, pv.RequestID, pv.ExpiresAt.Unix(), authstore.SeenConsumed, nil, pv.AgentDID, pv.At.Unix())
+			switch {
+			case err == nil:
+				write = true
+			case errors.Is(err, authstore.ErrReplay):
+				pv.Code = profile.ErrReqReplay
+				write, mark = g.limit.allow(pv.limitKey(), limitClass(audit.KindAuthorityPreview, pv), pv.At)
+			default:
+				return err
+			}
+		case lifetime():
+			// As in require mode: never to be presented to a human, used up.
+			err := authstore.InsertSeen(ctx, tx, pv.RequestID, pv.ExpiresAt.Unix(), authstore.SeenConsumed, nil, pv.AgentDID, pv.At.Unix())
+			if err != nil && !errors.Is(err, authstore.ErrReplay) {
+				return err
+			}
+		}
+		if !write {
+			return nil
+		}
+		id, err := g.putRecord(ctx, tx, pv, evidence.OutcomeObserved)
+		if err != nil {
+			return err
+		}
+		if !pv.OK() {
+			var extra []string
+			if mark != "" {
+				extra = append(extra, mark)
+			}
+			if _, err := g.lg.AppendTx(ctx, tx, audit.KindAuthorityPreview, deniedDetail(pv, id, extra...)); err != nil {
+				return err
+			}
+		}
+		recordID = id
+		return nil
+	})
+	if err == nil {
+		pv.RecordID = recordID
 	}
 	return err
 }

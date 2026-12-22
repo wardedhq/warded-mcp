@@ -149,13 +149,26 @@ func (k *keychainSecret) Load() ([]byte, error) {
 // Store creates the item, or updates the existing one in place
 // (saveSecret): unlike the master key, a secret item is never deleted and
 // added again, so a failed or interrupted save cannot lose the owner seed.
-// The item keeps the access control list this binary gave it when it
-// created it (owner and agent keys are created only when none exists).
+// The item keeps the access control list it was created with, so a new key
+// goes through Create.
 func (k *keychainSecret) Store(b []byte) error {
 	if err := checkSecret(b); err != nil {
 		return err
 	}
-	return saveSecret(keychainWriter{k: k.item, label: secretLabel(k.item.account)}, b)
+	return saveSecret(k.writer(), b)
+}
+
+// Create adds the item, with the access control list of an item this
+// binary creates. An item that exists, whatever its list, is left alone.
+func (k *keychainSecret) Create(b []byte) error {
+	if err := checkSecret(b); err != nil {
+		return err
+	}
+	return k.writer().add(b)
+}
+
+func (k *keychainSecret) writer() keychainWriter {
+	return keychainWriter{k: k.item, label: secretLabel(k.item.account)}
 }
 
 // keychainWriter is the itemWriter of a keychain item.
@@ -170,7 +183,7 @@ func (w keychainWriter) add(data []byte) error {
 	item.SetAccessible(keychain.AccessibleWhenUnlockedThisDeviceOnly)
 	err := keychain.AddItem(item)
 	if errors.Is(err, keychain.ErrorDuplicateItem) {
-		return errItemExists
+		return ErrExists
 	}
 	if err != nil {
 		return mapKeychainErr(err)

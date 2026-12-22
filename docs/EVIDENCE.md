@@ -33,13 +33,17 @@ changed.
 | `at` | the gateway's clock when it decided, and the time it verified at |
 | `gateway`, `owner` | this gateway's identity and the pinned owner, at that time |
 | `agent` | the issuer the request names (`p.issuer`), or null if the request could not be read. Only a VALID verdict establishes that this key signed the request (RFC-0007 §8.9): on another verdict it is whoever the request claims to be from |
-| `tool`, `mode` | the tool called; `mode` is always `require` |
-| `phase` | `first` (on arrival), `retry` (a confirmation's second round trip) or `pre-execute` (the second check of a send, after approval) |
+| `tool`, `mode` | the tool called; `mode` is `require`, or `preview` for a check that nothing acted on ([preview](authority.md#preview)) |
+| `phase` | `first` (on arrival), `retry` (a confirmation's second round trip) or `pre-execute` (the second check of a send, after approval); always `first` in mode `preview` |
 | `request_id` | the request's id, or null |
 | `bundle_sha256` | lowercase hex SHA-256 of the exact bundle bytes verified, or null when no bundle was built |
 | `verdict`, `error` | the verifier's result on those bytes at `at`, or null |
 | `gateway_code` | the gateway's own refusal code (`E_REQ_…`), or null |
-| `outcome` | `refused` (before any prompt), `pending`, `declined`, `not_sent` (approved, then refused at the second check or at the retry, or the request expired while you were asked) or `executed` |
+| `outcome` | `refused` (before any prompt), `pending`, `declined`, `not_sent` (approved, then refused at the second check or at the retry, or the request expired while you were asked) or `executed`; in mode `preview`, always `observed`: the decision did not affect the call, which ran under the rules of `off` whatever the verdict |
+
+`observed` appears in mode `preview` and only there: a record that
+combines them otherwise is reported INCONSISTENT. A preview record is
+written once, when the call is checked, and never updated.
 
 The record id is `canonical.HashRef("warded-mcp/v1/decision-id", record)`.
 The `send.*` entries of the audit log name the record (`record=`): whether
@@ -47,8 +51,9 @@ a message was delivered lives in the HMAC-chained audit log, not in the
 record.
 
 The bundle bytes are stored once, keyed by their SHA-256, exactly as
-verified. A send's salt is stored apart, in the encrypted database. No
-record, bundle or pack ever contains message text.
+verified. A send's salt is stored apart, in the encrypted database (not in
+mode `preview`, which stores no salt). No record, bundle or pack ever
+contains message text.
 
 ## Export
 
@@ -72,8 +77,9 @@ permissions and requests. It contains no message text.*
 arguments object of that record: for a read, rebuilt from the request; for
 a send, from the stored salt and the text of the message your account sent
 in that chat (or `--text-file`), only when it matches the signed digest
-exactly. A send's arguments contain the message text: disclose them only
-on purpose. A bundle with its `args` added verifies with
+exactly (never for a send recorded in mode `preview`: no salt is stored).
+A send's arguments contain the message text: disclose them only on
+purpose. A bundle with its `args` added verifies with
 `args: "verified"` and an otherwise identical result.
 
 ## Check
@@ -89,7 +95,10 @@ warded evidence verify DIR [--owner DID] [--server DID] [--add-status FILE]...
    `--owner` and `--server`). A result compared with no owner is labelled
    so.
 3. A timeline is printed, one line per record, with `reproduced` or
-   `NOT REPRODUCED` and the reason.
+   `NOT REPRODUCED` and the reason. A preview record shows what `require`
+   would have done (`preview: would allow`, `preview: would refuse
+   (E_SCOPE)`); a record whose mode and outcome contradict each other is
+   `INCONSISTENT`.
 4. The exact commands of both reference verifiers are printed for each
    bundle.
 5. `--add-status FILE` adds statuses (for example a revocation published
@@ -98,8 +107,9 @@ warded evidence verify DIR [--owner DID] [--server DID] [--add-status FILE]...
 
 Exit status: 0 when everything is reproduced and pinned; 1 when something
 is not reproduced (a hash, a verdict or a code differs, or a file is
-unreadable); 3 when an executed record's owner or server differs from the
-pins, as with `warded-verify`.
+unreadable) or a record is inconsistent; 3 when an executed record's owner
+or server differs from the pins, as with `warded-verify`. A preview record
+never gives 3: nothing was executed on its decision.
 
 The reference verifiers, run in the pack's directory:
 
@@ -139,6 +149,9 @@ It does not establish:
   own records, which no verifier can check (RFC-0007 §11.8, §12.3).
 - **What happened next.** Delivery is in the audit log, which is also a
   declaration of this install.
+- **That a preview record was enforced.** Records with mode `preview`
+  were not enforced: the call ran under the rules of `off` whatever the
+  verdict.
 - **Which program used the key.**
 
   > An agent is a key: any program running as the same user can act within that agent's grants. Warded gives each agent least authority, expiry and revocation, not isolation from other software of the same user.
@@ -147,6 +160,19 @@ It does not establish:
   revoking the permission, added later, makes the same bundle INVALID
   `E_REVOKED`, even at the record's time. That is what `--add-status`
   shows.
+- **The owner's later key events.** For a `did:warded` owner, a bundle
+  carries the key events the gateway held when it decided. A later
+  rotation that declares the signing key compromised, without sealing the
+  permission, makes the bundle INDETERMINATE `E_KEY_COMPROMISED` for a
+  verifier given the newer events (`warded-verify keys merge` adds them
+  to a bundle). If the rotation sealed the permission (`owner rotate`, by
+  default), the bundle is INDETERMINATE `E_REVOCATION_STALE` instead: the
+  permission still counts, but the status that kept it fresh was signed by
+  the old key and is not sealed. Only `--soft` and `--keep-key`, which
+  declare no key compromised, leave it VALID. Keep the pack as it was
+  exported: with its own key events, it verifies as recorded. The record's
+  `owner` names the identity, not the key: `owner-kel.json`, or
+  `warded owner kel export`, gives the events.
 
 Every check ends with: *Times, outcomes and completeness are the gateway's
 declarations; only the bundle bytes are signed. A revocation added later

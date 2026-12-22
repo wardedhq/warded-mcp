@@ -22,7 +22,7 @@ type fakeItems struct {
 func (f *fakeItems) add(data []byte) error {
 	f.calls = append(f.calls, "add")
 	if len(f.items) > 0 {
-		return errItemExists
+		return ErrExists
 	}
 	f.items = append(f.items, bytes.Clone(data))
 	return nil

@@ -17,6 +17,7 @@ import (
 	"github.com/wardedhq/warded-mcp/internal/profile"
 	"github.com/wardedhq/warded/protocol/agreement"
 	"github.com/wardedhq/warded/protocol/authority"
+	"github.com/wardedhq/warded/protocol/keylog"
 	"github.com/wardedhq/warded/protocol/verifier"
 )
 
@@ -195,6 +196,11 @@ func (e *Env) AgentGrant(ctx context.Context, args []string) error {
 			sendJIDs = append(sendJIDs, jid)
 		}
 	}
+	release, err := e.lockOwner()
+	if err != nil {
+		return err
+	}
+	defer release()
 	s, err := e.openSigner(ctx)
 	if err != nil {
 		return err
@@ -234,8 +240,8 @@ func (e *Env) AgentGrant(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		others := h.others(s.owner.DID())
-		if len(h.rolesOf(s.owner.DID())) == 0 || len(others) != 1 || len(h.participants) != 2 {
+		others := h.others(s.owner.Issuer())
+		if len(h.rolesOf(s.owner.Issuer())) == 0 || len(others) != 1 || len(h.participants) != 2 {
 			return fmt.Errorf("a permission can be bound only to an agreement between you and one other participant; "+
 				"%s has %d participants", h.title(), len(h.participants))
 		}
@@ -306,7 +312,7 @@ func (e *Env) AgentGrant(ctx context.Context, args []string) error {
 		if len(x.res) == 0 {
 			continue
 		}
-		d, err := e.newDelegation(s.owner.DID(), a.DID, g0, x.action, x.res, now, end, maxAge)
+		d, err := e.newDelegation(s.owner.Issuer(), a.DID, g0, x.action, x.res, now, end, maxAge)
 		if err != nil {
 			return err
 		}
@@ -331,21 +337,18 @@ func (e *Env) AgentGrant(ctx context.Context, args []string) error {
 	// earlier command stopped after recording them) go in this status too.
 	pending := s.owner.PendingRevoked(s.snap, now.Unix(), revokedIDs...)
 	revokedIDs = append(revokedIDs, pending...)
-	status, err := s.owner.SignStatus(authority.Status{Issuer: s.owner.DID(), IssuedAt: ownerkey.Timestamp(now),
+	status, err := s.owner.SignStatus(authority.Status{Issuer: s.owner.Issuer(), IssuedAt: ownerkey.Timestamp(now),
 		Active: active, Revoked: nonNil(revokedIDs)})
 	if err != nil {
 		return err
 	}
-	// Diagnostics only (MD2): each new delegation must check VALID and
-	// fresh with that status, or nothing is released.
-	for _, o := range objs {
-		res, err := verifier.CheckLink(o.Bytes, [][]byte{status.Bytes}, nil, ownerkey.Timestamp(now))
-		if err != nil || res.Verdict != verifier.Valid || res.DelegationRevocation == nil || *res.DelegationRevocation != "fresh" {
-			return fmt.Errorf("internal error: the new permission does not check (%s %s); nothing was released",
-				res.Verdict, deref(res.Error))
-		}
+	if err := checkNewPermissions(s, objs, status, now); err != nil {
+		return err
 	}
-	if err := e.commit(ctx, s, "agent grant: "+a.Name, append(objs, status), nil); err != nil {
+	err = e.commit(ctx, s, "agent grant: "+a.Name, append(objs, status), func(tx *authstore.Tx) error {
+		return s.unchangedFor(tx, a.Name)
+	})
+	if err != nil {
 		return err
 	}
 	if err := e.writeLeaves(ctx, s.as, a.Name); err != nil {
@@ -414,6 +417,9 @@ func (e *Env) recordRevoked(ctx context.Context, s *signer, perms []perm, now ti
 		rows = append(rows, authstore.Revoked{ID: p.Row.ID, NotAfter: p.Row.NotAfter, RevokedAt: now.Unix()})
 	}
 	err := s.as.Update(ctx, "permissions replaced", func(tx *authstore.Tx) error {
+		if err := s.unchanged(tx); err != nil { // since the dialog opened
+			return err
+		}
 		for _, r := range rows {
 			if err := tx.PutRevoked(r); err != nil {
 				return err
@@ -456,6 +462,17 @@ func (e *Env) afterGrant(ctx context.Context, readJIDs, sendJIDs []string) error
 				e.chatLabel(chatid.Resource(j)))
 		}
 	}
+	// In preview, a note only: the offer below turns require on from off.
+	for _, k := range []struct {
+		granted bool
+		mode    policy.AuthorityMode
+		kind    string
+	}{{len(sendJIDs) > 0, p.SendMode(), "send"}, {len(readJIDs) > 0, p.ReadMode(), "read"}} {
+		if k.granted && k.mode == policy.AuthorityPreview {
+			e.printf("Per-agent permissions are in preview for %ss: they are checked and recorded, not enforced "+
+				"(`warded policy authority %s require` enforces them).\n", k.kind, k.kind)
+		}
+	}
 	send := len(sendJIDs) > 0 && p.SendMode() == policy.AuthorityOff
 	read := len(readJIDs) > 0 && p.ReadMode() == policy.AuthorityOff
 	if !send && !read {
@@ -488,8 +505,11 @@ func (e *Env) afterGrant(ctx context.Context, readJIDs, sendJIDs []string) error
 	return nil
 }
 
-// refresh re-issues the agent's permissions with the aliases that have
-// appeared since, keeping their end.
+// refresh signs again, with the same end, the permissions of the agent that
+// need it: those whose chats have aliases that appeared since, and those
+// whose key was declared compromised, which do not count any more. The
+// latter may have been signed elsewhere, before `owner recover` took
+// control of the identity here.
 func (e *Env) refresh(ctx context.Context, s *signer, a authstore.Agent) error {
 	now := e.now()
 	g0, err := e.gateway()
@@ -500,41 +520,98 @@ func (e *Env) refresh(ctx context.Context, s *signer, a authstore.Agent) error {
 		old   perm
 		res   []string
 		added []string
+		dead  bool // its key was declared compromised
+	}
+	judge := newKeyJudge(s.snap)
+	logged := map[string]bool{}
+	for _, l := range s.snap.Log {
+		logged[l.ObjectID] = true
 	}
 	var changes []change
+	var consents []authstore.Delegation // dead ones: another command signs them
+	dead, unlogged := 0, 0
 	for _, p := range agentPerms(s.snap, a, now) {
-		// Permissions signed elsewhere are refreshed by their signer; one
-		// that ends within a minute is not worth re-signing.
-		if p.Row.Kind != authstore.KindResource || p.Row.Origin != authstore.OriginSigned ||
-			p.end().Sub(now) < profile.MinMaxAge {
+		c := change{old: p, dead: judge.code(authstore.LogDelegation, p.Row.Bytes) == keylog.EKeyCompromised}
+		if p.Row.Kind != authstore.KindResource {
+			if c.dead {
+				consents = append(consents, p.Row)
+			}
 			continue
 		}
-		res := e.resourcesOf(jidsOf(p.Resources))
-		var added []string
-		for _, r := range res {
+		// A permission signed elsewhere whose key counts is refreshed by its
+		// signer; one that ends within a minute is not worth re-signing.
+		if p.Row.Origin != authstore.OriginSigned && !c.dead || p.end().Sub(now) < profile.MinMaxAge {
+			continue
+		}
+		c.res = e.resourcesOf(jidsOf(p.Resources))
+		for _, r := range c.res {
 			if !slices.Contains(p.Resources, r) {
-				added = append(added, r)
+				c.added = append(c.added, r)
 			}
 		}
-		if len(added) > 0 {
-			changes = append(changes, change{old: p, res: res, added: added})
+		if len(c.added) == 0 && !c.dead {
+			continue
+		}
+		if c.dead {
+			dead++
+		}
+		if !logged[p.Row.ID] {
+			unlogged++ // the keychain item will track the old id too
+		}
+		changes = append(changes, c)
+	}
+	noteConsents := func() {
+		if len(consents) > 0 {
+			e.printf("What lets %s accept agreements for you does not count any more either. Sign it again with:\n", a.Name)
+			for _, c := range againCommands(s.snap, consents) {
+				e.printf("  %s\n", c)
+			}
 		}
 	}
 	if len(changes) == 0 {
 		e.printf("The permissions of %s already list every known identifier of their chats.\n", a.Name)
+		noteConsents()
 		return nil
 	}
-	if err := s.owner.CheckCapacity(s.snap, now.Unix(), len(changes)); err != nil {
+	if err := s.owner.CheckCapacity(s.snap, now.Unix(), len(changes)+unlogged); err != nil {
 		return capacityErr(err)
 	}
-	var lines []string
+	var again, more []string
 	for _, c := range changes {
-		lines = append(lines, fmt.Sprintf("%s %s: + %s", verb(c.old.Row.Action),
-			strings.Join(e.chatLabels(c.old.Resources), ", "), strings.Join(c.added, ", ")))
+		from := "" // a permission that has not started yet starts when it did
+		if start := unixTime(c.old.Row.NotBefore); start.After(now) {
+			from = "from " + e.clock(start) + " "
+		}
+		line := verb(c.old.Row.Action) + " " + strings.Join(e.chatLabels(c.old.Resources), ", ")
+		if len(c.added) > 0 {
+			add := line
+			if from != "" {
+				add += " (" + from + e.until(c.old.end()) + ")"
+			}
+			more = append(more, add+": + "+strings.Join(c.added, ", "))
+		}
+		if c.dead {
+			if c.old.Row.Agreement != "" {
+				line += ", under your agreement " + agreementLabel(s.snap, c.old.Row.Agreement)
+			}
+			again = append(again, line+", "+from+e.until(c.old.end()))
+		}
 	}
-	if err := e.Approve(ctx, fmt.Sprintf("Update the permissions of %s?", a.Name),
-		fmt.Sprintf("Add the new identifiers of these chats to the permissions of %s (same end):\n\n  %s",
-			a.Name, strings.Join(lines, "\n  "))); err != nil {
+	title, body := fmt.Sprintf("Update the permissions of %s?", a.Name), ""
+	if len(again) > 0 {
+		title = fmt.Sprintf("Sign the permissions of %s again?", a.Name)
+		body = fmt.Sprintf("These permissions of %s do not count any more: the key that signed them was declared "+
+			"compromised. Sign them again (same end) only if %s should still have them:\n\n  %s", a.Name, a.Name,
+			strings.Join(again, "\n  "))
+	}
+	if len(more) > 0 {
+		if body != "" {
+			body += "\n\n"
+		}
+		body += fmt.Sprintf("Add the new identifiers of these chats to the permissions of %s (same end):\n\n  %s",
+			a.Name, strings.Join(more, "\n  "))
+	}
+	if err := e.Approve(ctx, title, body); err != nil {
 		return err
 	}
 	var old []perm
@@ -548,9 +625,10 @@ func (e *Env) refresh(ctx context.Context, s *signer, a authstore.Agent) error {
 	var revoked []string
 	for _, c := range changes {
 		end := c.old.end()
-		maxAge := min(durSecs(c.old.MaxAge), end.Sub(now))
+		start := startOf(c.old.Row, now)
+		maxAge := min(durSecs(c.old.MaxAge), end.Sub(start))
 		maxAge = max(maxAge, profile.MinMaxAge)
-		d, err := e.newDelegation(s.owner.DID(), a.DID, g0, c.old.Row.Action, c.res, now, end, maxAge)
+		d, err := e.newDelegation(s.owner.Issuer(), a.DID, g0, c.old.Row.Action, c.res, start, end, maxAge)
 		if err != nil {
 			return err
 		}
@@ -570,19 +648,66 @@ func (e *Env) refresh(ctx context.Context, s *signer, a authstore.Agent) error {
 		active = append(active, o.ID)
 	}
 	pending := s.owner.PendingRevoked(s.snap, now.Unix(), revoked...)
-	status, err := s.owner.SignStatus(authority.Status{Issuer: s.owner.DID(), IssuedAt: ownerkey.Timestamp(now),
+	status, err := s.owner.SignStatus(authority.Status{Issuer: s.owner.Issuer(), IssuedAt: ownerkey.Timestamp(now),
 		Active: active, Revoked: append(revoked, pending...)})
 	if err != nil {
 		return err
 	}
-	if err := e.commit(ctx, s, "agent grant --refresh: "+a.Name, append(objs, status), nil); err != nil {
+	if err := checkNewPermissions(s, objs, status, now); err != nil {
+		return err
+	}
+	err = e.commit(ctx, s, "agent grant --refresh: "+a.Name, append(objs, status), func(tx *authstore.Tx) error {
+		return s.unchangedFor(tx, a.Name)
+	})
+	if err != nil {
 		return err
 	}
 	if err := e.writeLeaves(ctx, s.as, a.Name); err != nil {
 		e.printf("Note: the permission list of agent %s could not be written (%v).\n", a.Name, err)
 	}
-	e.printf("Re-signed %d permission(s) of %s with the new identifiers.\n", len(objs), a.Name)
+	if dead > 0 {
+		e.printf("Re-signed %d permission(s) of %s with your current key: they count again.\n", len(objs), a.Name)
+	} else {
+		e.printf("Re-signed %d permission(s) of %s with the new identifiers.\n", len(objs), a.Name)
+	}
+	noteConsents()
 	e.notePending(pending)
+	return nil
+}
+
+// startOf returns the start of a permission that signs d again at now: at
+// once, but never before d itself starts.
+func startOf(d authstore.Delegation, now time.Time) time.Time {
+	if start := unixTime(d.NotBefore); start.After(now) {
+		return start
+	}
+	return now
+}
+
+// checkNewPermissions runs CheckLink on delegations just signed (MD2):
+// each must be VALID, and fresh with the status signed after them, or
+// nothing is released.
+func checkNewPermissions(s *signer, objs []ownerkey.Signed, status ownerkey.Signed, now time.Time) error {
+	return checkSigned(objs, status, heldEnvelopes(s.snap, s.owner.Issuer()), now)
+}
+
+// checkSigned is checkNewPermissions with the key events events. A
+// delegation that starts later must fail for that reason only.
+func checkSigned(objs []ownerkey.Signed, status ownerkey.Signed, events [][]byte, now time.Time) error {
+	for _, o := range objs {
+		if o.Kind != authstore.LogDelegation {
+			continue
+		}
+		res, err := verifier.CheckLink(o.Bytes, [][]byte{status.Bytes}, events, ownerkey.Timestamp(now))
+		if at, _ := authstore.UnixTime(o.Delegation.NotBefore); err == nil && at > now.Unix() &&
+			deref(res.Error) == "E_AUTHORITY_NOT_YET_VALID" {
+			continue
+		}
+		if err != nil || res.Verdict != verifier.Valid || res.DelegationRevocation == nil || *res.DelegationRevocation != "fresh" {
+			return fmt.Errorf("internal error: the new permission does not check (%s %s); nothing was released",
+				res.Verdict, deref(res.Error))
+		}
+	}
 	return nil
 }
 
@@ -620,7 +745,14 @@ type capacityError struct{ full *ownerkey.FullError }
 func (c capacityError) Error() string {
 	return fmt.Sprintf("%d permissions have not ended yet (in force or revoked, on this computer or one whose owner "+
 		"identity you reused), the most your owner identity can track; nothing was signed. The next one ends at %s: "+
-		"try again then", ownerkey.Capacity, c.full.Next.UTC().Format("2006-01-02 15:04 UTC"))
+		"try again then", c.capacity(), c.full.Next.UTC().Format("2006-01-02 15:04 UTC"))
+}
+
+func (c capacityError) capacity() int {
+	if c.full.Capacity == 0 {
+		return ownerkey.Capacity
+	}
+	return c.full.Capacity
 }
 
 func (c capacityError) Unwrap() error { return c.full }

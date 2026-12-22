@@ -18,8 +18,9 @@ import (
 	"github.com/wardedhq/warded-mcp/internal/profile"
 )
 
-// Per-agent permissions (require mode). In off mode none of this runs and
-// the request metadata of a call is never read.
+// Per-agent permissions (require mode; preview mode is in preview.go). In
+// off mode none of this runs and the request metadata of a call is never
+// read.
 
 // requireInstructions is appended to the instructions when the policy
 // requires signed requests at startup. Trusted text; it names no command.
@@ -223,5 +224,16 @@ func sendExtras(d *gate.Decision, recordID string) []string {
 	if agent == "" {
 		agent = "-"
 	}
-	return []string{"request=" + d.RequestID, "agent=" + agent, "record=" + orDash(recordID)}
+	return []string{"request=" + orDash(d.RequestID), "agent=" + agent, "record=" + orDash(recordID)}
+}
+
+// previewExtras are the audit details a send observed in preview mode adds
+// to its send.* entries: those of a gated send, naming the observation's
+// record ("-" when it was capped or could not be written). Nothing in off
+// mode, or for a call that was not observed.
+func previewExtras(pv *gate.Decision) []string {
+	if pv == nil {
+		return nil
+	}
+	return sendExtras(pv, pv.RecordID)
 }

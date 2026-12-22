@@ -1,6 +1,7 @@
 package paths
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -59,5 +60,42 @@ func TestCanonicalSpellings(t *testing.T) {
 	missing := filepath.Join(base, "missing", "data")
 	if got := Canonical(missing); got != filepath.Clean(missing) {
 		t.Errorf("Canonical(missing) = %q", got)
+	}
+}
+
+// The scan that stops early gives the names a full listing gives, also
+// when the directory has more entries than one read returns.
+func TestStoredName(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 600 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("Entry-%03d", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 600 {
+		want := fmt.Sprintf("Entry-%03d", i)
+		for _, part := range []string{want, fmt.Sprintf("eNTRY-%03d", i)} {
+			if got := storedName(dir, part); got != want {
+				t.Fatalf("storedName(%q) = %q, want %q", part, got, want)
+			}
+		}
+	}
+	if got := storedName(dir, "entry-600"); got != "entry-600" {
+		t.Errorf("no such entry: %q", got)
+	}
+	if got := storedName(filepath.Join(dir, "missing"), "Data"); got != "Data" {
+		t.Errorf("unreadable directory: %q", got)
+	}
+	// Two names that differ in case only (case-sensitive file systems).
+	if err := os.WriteFile(filepath.Join(dir, "ENTRY-000"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if es, err := os.ReadDir(dir); err != nil || len(es) != 601 {
+		return // the write opened Entry-000
+	}
+	for _, part := range []string{"entry-000", "Entry-000", "ENTRY-000"} {
+		if got := storedName(dir, part); got != part {
+			t.Errorf("ambiguous: storedName(%q) = %q", part, got)
+		}
 	}
 }

@@ -66,6 +66,19 @@ One root delegation per action, from the owner to the agent's `did:key`:
 - with `--agreement`: `agreements: [V]` and `counterparties`: the
   agreement's other participant.
 
+The owner is a `did:key`, or a `did:warded` identity (RFC-0002), either
+held here ([a rotatable owner](authority.md#a-rotatable-owner)) or pinned
+in DID-only mode. For a `did:warded` owner, every bundle the gateway
+builds carries all the owner's key events it holds, and step 5 judges
+each signature by them (RFC-0002 §7): the current key counts; a key that
+a rotation replaced without declaring it compromised still counts
+(`superseded`); a key declared compromised counts only for the
+statements a rotation sealed (`sealed`), and anything else it signed is
+INDETERMINATE (`E_KEY_COMPROMISED`); a key outside the identity's chain
+is `E_KEY_UNKNOWN`. Rotations, migrations and recoveries add no field to
+the delegations, the statuses or the requests: they are ordinary
+`warded/0.7` objects.
+
 ## Requests (what the agent signs)
 
 An RFC-0007 request per tool call, signed with the agent's key:
@@ -159,6 +172,57 @@ that retry is refused by the checks above (a revoke meanwhile, for
 example), the request is used up and your answer recorded all the same:
 an approval as `not_sent`, a decline as `declined`.
 
+## Preview
+
+In mode `preview` (`warded policy authority send|read preview`), the
+check above runs where `require` runs it, and nothing acts on it. The
+allowlists and the user's approval authorize every call, as in `off`.
+
+- **One check per call.** A read is checked when it arrives, with steps 1
+  to 11. A send is checked after it waits for the send lock, and only on
+  its first presentation: a multi-step confirmation's retry, which carries
+  the user's answer, is neither checked nor recorded. An allowed send is
+  then checked against the alias rule (`E_REQ_RECIPIENT`) and the lifetime
+  left (`E_REQ_LIFETIME`, under 60 s), and recorded once: just before its
+  dialog, or when the call stops earlier.
+- **Nothing is visible to the AI app.** The result, `isError`, `_meta`,
+  `tools/list`, the instructions, the server's log and the point at which
+  a call is refused are those of `off`, and so is the dialog. A model
+  therefore learns nothing about the limits of its permissions.
+- **Single use.** An allowed check uses the request up, in the same
+  transaction as its record, and so does an `E_REQ_LIFETIME` check. Other
+  checks use nothing. Presented again, a request checked as allowed is
+  recorded `E_REQ_REPLAY`; presented under `require`, it is refused
+  `E_REQ_REPLAY`.
+- **Records.** Mode `preview`, phase `first`, outcome `observed`, and
+  otherwise exactly what `require` would have recorded for the same check
+  ([EVIDENCE.md](EVIDENCE.md)). A check that is not allowed also writes an
+  `authority.preview` audit entry, with the detail of `authority.denied`.
+  These share the cap of the refusals of `require` (30 a minute per agent,
+  then one entry marked `capped=1`; the others are only counted); an allowed
+  check is always recorded. What was only counted is reported as
+  `suppressed=N` on the agent's first entry, in a later minute, of the same
+  kind (`authority.denied` or `authority.preview`) for the same kind of call
+  (a send, or any other call), so that the counts of `warded status` stay
+  apart.
+- **Failures never block.** If preview cannot check or record a call, the
+  call runs as in `off`, `warded serve` logs the error, and an
+  `authority.preview` entry counts it (`code=E_REQ_INTERNAL`, `unchecked=N`,
+  at most one a minute) for `warded status`.
+
+Preview has no second check before a dialog, no check just before a send,
+and no check of a retry. It therefore does not report:
+
+- the refusals that `require` makes after the user approved (`NOT SENT`,
+  for example after a revoke while the dialog was open);
+- retries;
+- how `require` narrows the set operations (`list_chats`, and
+  `search_messages` without a chat) to the permission's resources: their
+  results stay those of the policy.
+
+A build without preview refuses a policy that holds it ("invalid
+per-agent permission mode"); it never reads it as `off` or `require`.
+
 ## Codes
 
 Gateway codes (every other refusal carries the verifier's code):
@@ -220,9 +284,11 @@ message.
 | Read set | at most 64 identifiers, aliases included |
 | Pending confirmations | 32 in all, 4 per agent |
 | Statuses in a request bundle | at most 32 |
+| Key events of a `did:warded` owner held here | at most 128 and 512 KiB (warnings from 96 and 256 KiB) |
+| Recovery codes of a state | 1 to 8, 1 to all of them needed (3 and 2 by default) |
 
 ## Records
 
-When the checks are on, every decision is recorded as a
-`warded-mcp.decision` record next to the exact bundle bytes it was verified
-on. See [EVIDENCE.md](EVIDENCE.md).
+When the checks are on (`require` or `preview`), every decision is recorded
+as a `warded-mcp.decision` record next to the exact bundle bytes it was
+verified on. See [EVIDENCE.md](EVIDENCE.md).

@@ -43,6 +43,15 @@ const (
 	KindAgentRevoked    = "agent.revoked"
 )
 
+// KindAuthorityPreview records a call that preview mode checked and that
+// require mode would have refused, with the same detail and the same cap
+// as authority.denied; the call itself ran under the off-mode rules. It is
+// also written, with unchecked=N, for calls that preview could not check.
+// Builds before preview mode do not know this kind: their audit check
+// fails on it, so they serve read-only, as they refuse the policy that
+// holds preview.
+const KindAuthorityPreview = "authority.preview"
+
 // ErrTampered means the chain does not verify.
 var ErrTampered = errors.New("audit: log chain verification failed")
 

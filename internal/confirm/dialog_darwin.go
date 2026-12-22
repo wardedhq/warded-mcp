@@ -93,3 +93,77 @@ try {
 res.textReturned
 `, nil
 }
+
+// showSecretDialog shows body and the secret in a macOS dialog with one
+// button and no entry field. The script, secret included, goes on stdin.
+func showSecretDialog(ctx context.Context, title, body, secret string) (bool, error) {
+	script, err := secretScript(body+"\n\n"+secret, title, false)
+	if err != nil {
+		return false, err
+	}
+	_, ok, err := runSecretScript(ctx, script)
+	return ok, err
+}
+
+// enterSecretDialog asks for a secret in a macOS dialog whose answer is
+// hidden as it is typed.
+func enterSecretDialog(ctx context.Context, title, body string) (string, bool, error) {
+	script, err := secretScript(body, title, true)
+	if err != nil {
+		return "", false, err
+	}
+	return runSecretScript(ctx, script)
+}
+
+func runSecretScript(ctx context.Context, script string) (string, bool, error) {
+	cmd := osascriptCommand(ctx, script)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	err := cmd.Run()
+	var ee *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		return "", false, ctx.Err()
+	case errors.As(err, &ee) && ee.ExitCode() == 1:
+		return "", false, nil // Cancel
+	case errors.As(err, &ee):
+		return "", false, fmt.Errorf("confirm: dialog failed (osascript status %d)", ee.ExitCode())
+	case err != nil:
+		return "", false, fmt.Errorf("%w: %v", ErrDialogUnavailable, err)
+	}
+	return out.String(), true, nil
+}
+
+// secretScript returns a JXA script that shows text: with entry, a hidden
+// entry field and Cancel/Continue buttons, printing what was typed;
+// without, the single button WrittenDownLabel. It exits 1 on Cancel.
+func secretScript(text, title string, entry bool) (string, error) {
+	opts := map[string]any{"withTitle": title, "buttons": []string{WrittenDownLabel}, "defaultButton": 1}
+	print := `""`
+	if entry {
+		opts = map[string]any{"withTitle": title, "defaultAnswer": "", "hiddenAnswer": true,
+			"buttons": []string{"Cancel", "Continue"}, "defaultButton": 2, "cancelButton": 1}
+		print = "res.textReturned"
+	}
+	o, err := json.Marshal(opts)
+	if err != nil {
+		return "", err
+	}
+	t, err := json.Marshal(text)
+	if err != nil {
+		return "", err
+	}
+	return `ObjC.import('stdlib')
+var app = Application.currentApplication()
+app.includeStandardAdditions = true
+app.activate()
+var res
+try {
+  res = app.displayDialog(` + string(t) + `, ` + string(o) + `)
+} catch (e) {
+  if (e.errorNumber === -128) $.exit(1)
+  $.exit(2)
+}
+` + print + `
+`, nil
+}

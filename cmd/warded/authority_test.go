@@ -337,7 +337,7 @@ func TestAuthorityUsage(t *testing.T) {
 	if code := run(context.Background(), c, []string{"help"}); code != exitOK {
 		t.Fatal(code)
 	}
-	wantIn(t, out.String(), "owner init [--did DID]", "agent grant NAME ...", "policy authority send|read require|off",
+	wantIn(t, out.String(), "owner init [--did DID]", "agent grant NAME ...", "policy authority send|read off|preview|require",
 		"Per-agent permissions (optional; off unless you turn them on)")
 }
 
@@ -748,7 +748,7 @@ func TestDIDWardedOwner(t *testing.T) {
 	if len(r.dialogs) != 1 || r.codes != 0 {
 		t.Fatalf("kel import: %d dialogs, %d codes", len(r.dialogs), r.codes)
 	}
-	wantIn(t, r.out, "Imported 1 key events of "+x+" (verdict VALID).", "sequence 0")
+	wantIn(t, r.out, "Imported 1 key event of "+x+" (verdict VALID).", "sequence 0")
 
 	h.must(cmdAgent, []string{"add", "bob"})
 	bob, _ := h.snapshot().Agent("bob")
@@ -976,7 +976,7 @@ func TestResetAndAdoption(t *testing.T) {
 	if err != nil || !o.IsRevoked(oldRead.ID) {
 		t.Fatal("revoked set")
 	}
-	ownerDID := o.DID()
+	ownerDID := o.Issuer()
 
 	h.secrets.clearLoads()
 	r := h.must(cmdReset, nil, "delete everything")

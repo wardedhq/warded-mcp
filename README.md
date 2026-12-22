@@ -251,11 +251,17 @@ claude mcp add warded -- warded agent run assistant            # instead of `war
 ```
 
 `agent grant` offers to turn the checks on, and
-`warded policy authority send|read require|off` does it explicitly. Once
+`warded policy authority send|read off|preview|require` does it explicitly. Once
 they are on, every checked call must carry a request signed by an enrolled
 agent, and an AI app still started with `warded serve` is refused. `warded agent run NAME` is a small
 relay: it starts `warded serve`, signs each tool call with the agent's key
 and passes the rest through unchanged.
+
+To see what the checks would refuse before turning them on, use
+`preview`: every call is checked and recorded as `require` would check it,
+nothing is refused, and the AI app sees exactly what it sees with the
+checks off. `warded status` sums up what would have been refused
+([preview](docs/authority.md#preview)).
 
 > An agent is a key: any program running as the same user can act within that agent's grants. Warded gives each agent least authority, expiry and revocation, not isolation from other software of the same user.
 
@@ -276,12 +282,21 @@ Limits:
   results INVALID when re-checked.
 - **Chat identifiers in clear.** Permissions, requests and evidence packs
   name chats (phone numbers, group IDs). They never contain message text.
-- **No owner key rotation.** The owner key that signs permissions on this
-  computer cannot be rotated, or replaced by a new local key, in this
-  version; see [recovery](docs/authority.md#recovery).
+- **Owner key rotation is opt-in.** The default owner is a `did:key`,
+  which cannot be rotated. `warded owner init --warded` creates instead a
+  `did:warded` owner whose key can be rotated, or recovered after it is
+  lost or stolen, with recovery codes shown only in system dialogs;
+  `warded owner migrate` moves a `did:key` owner to one. See
+  [A rotatable owner](docs/authority.md#a-rotatable-owner). If someone else
+  rotated the identity from an earlier state, nobody can tell which rotation
+  counts: once you approve keeping the evidence, warded signs nothing with it
+  any more, and you move to a new identity. See
+  [A forked identity](docs/authority.md#a-forked-identity).
 - **No downgrade.** The first per-agent command upgrades the database
   schema (to version 3). Older warded builds then refuse to open it, and
-  turning the checks off again does not undo the upgrade.
+  turning the checks off again does not undo the upgrade. Builds without
+  preview refuse a policy that holds `preview`, and report the audit log
+  as tampered once preview has written to it.
 
 MCP OAuth and Warded grants answer different questions:
 
@@ -356,12 +371,20 @@ Set `WARDED_HOME` to use another directory. Contents:
   agent holds, encrypted with a key derived from the agent's key
 - `statuses/`: revocation statuses written by `warded agent revoke`, to give
   to the people who hold the revoked permissions or agreements
+- `data/owner-kel.json`: with a `did:warded` owner held here, its key
+  events, rewritten after every rotation (and when a fork is stored), to give to the people who hold
+  its permissions (keep a copy of the latest one elsewhere: the identity
+  cannot be recovered without them, and an older copy is refused)
+- `data/owner.lock`: with per-agent permissions, lets one command at a time
+  use the owner identity
 
 The master key is stored in the OS credential store (macOS Keychain, Linux
 Secret Service, Windows Credential Manager) under service `dev.warded`. warded
 refuses to run rather than fall back to a plaintext key. With per-agent
-permissions, the owner key (`owner-key`) and each agent's key
-(`agent-key:NAME`) are stored there too.
+permissions, the owner key (`owner-key`, and `owner-key-next` while a
+rotation of a `did:warded` owner is in progress) and each agent's key
+(`agent-key:NAME`) are stored there too. Recovery codes are stored
+nowhere: you write them down.
 
 ## Uninstall
 
@@ -371,9 +394,13 @@ warded reset    # delete the encrypted database and the keychain entry
 rm "$(which warded)"
 ```
 
-`warded reset` also deletes the agents' keys. It keeps the owner key, so
-that a later setup can reuse it and the permissions it revoked stay revoked;
-`warded reset --forget-owner` deletes it too.
+`warded reset` also deletes the agents' keys. It keeps the owner key (and
+`owner-kel.json`), so that a later setup can reuse it and the permissions it
+revoked stay revoked; `warded reset --forget-owner` deletes them too. It
+refuses while a rotation of the owner is not finished, or while the database
+holds the only copy of key events of the owner or of a revocation that it
+cannot write to a file, or when the last key event of the owner is not on
+this computer.
 
 You can also remove the device from your phone under Linked devices.
 

@@ -72,6 +72,9 @@ func newOffModeEnv(t *testing.T, p policy.Policy, dialog *offModeDialog) *env {
 	if err != nil {
 		t.Fatalf("audit.New: %v", err)
 	}
+	if offModePreview != nil {
+		p = p.WithAuthority(policy.AuthorityPreview, policy.AuthorityPreview)
+	}
 	if err := policy.Save(ctx, st, p); err != nil {
 		t.Fatalf("policy.Save: %v", err)
 	}
@@ -85,6 +88,10 @@ func newOffModeEnv(t *testing.T, p policy.Policy, dialog *offModeDialog) *env {
 		Policy:    func(ctx context.Context) (policy.Policy, error) { return policy.Load(ctx, st) },
 		Log:       zerolog.Nop(),
 		Version:   "test",
+	}
+	if offModePreview != nil {
+		offModePreview.setup(t, e)
+		return e
 	}
 	if offModeWithGate {
 		// What `warded serve` passes since M5: a gate, always built.
@@ -108,6 +115,13 @@ func newOffModeEnv(t *testing.T, p policy.Policy, dialog *offModeDialog) *env {
 // offModeWithGate makes newOffModeEnv give the server a gate, as `warded
 // serve` does.
 var offModeWithGate bool
+
+// previewSetupKinds are the audit kinds a transcript in preview mode
+// leaves out: the enrolment of its agent, and the observations, which the
+// AI app never sees.
+var previewSetupKinds = []string{
+	audit.KindAuthorityChanged, audit.KindAgentAdded, audit.KindAuthorityPreview,
+}
 
 func seedFixed(t *testing.T, st *store.Store) {
 	t.Helper()
@@ -188,7 +202,10 @@ func (tr *transcript) record(label string, v any, err error) {
 
 func (tr *transcript) params(name string, args map[string]any) *mcp.CallToolParams {
 	p := &mcp.CallToolParams{Name: name, Arguments: args}
-	if tr.meta != nil {
+	switch {
+	case offModePreview != nil && offModePreview.sign:
+		p.Meta = offModePreview.meta(name, args)
+	case tr.meta != nil:
 		p.Meta = tr.meta()
 	}
 	return p
@@ -223,6 +240,9 @@ func (tr *transcript) shown(e *env, d *offModeDialog, asked []string) {
 	}
 	var kinds []string
 	for _, en := range entries {
+		if offModePreview != nil && slices.Contains(previewSetupKinds, en.Kind) {
+			continue // the agent's enrolment, and the observations
+		}
 		kinds = append(kinds, en.Kind)
 		if !slices.Contains(preM5AuditKinds, en.Kind) {
 			tr.t.Errorf("off mode wrote the audit kind %q", en.Kind)

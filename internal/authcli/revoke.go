@@ -152,6 +152,77 @@ func plural(n int, one, many string) string {
 	return fmt.Sprintf("%d %s", n, many)
 }
 
+// selection is what `agent revoke` revokes: at most maxStatusIDs ids.
+type selection struct {
+	revoke     []string            // the ids of the status, those in force first
+	rows       []authstore.Revoked // those of revoke that are in force
+	consentIDs []string            // consent delegations revoked or, with --grants-only, kept in force
+	// How many: ended ones revoked; ended ones left out, of unknown kind
+	// (--grants-only); ended ones and ones in force left out for want of room.
+	ended, unknown, over, overLive int
+}
+
+// selectRevocation returns what revoking agent a revokes, as of snap.
+func selectRevocation(snap *authstore.Snapshot, a authstore.Agent, now int64, grantsOnly bool) selection {
+	all := issuedTo(snap, a, now)
+	// R: every delegation issued to the agent, at most maxStatusIDs; with
+	// --grants-only, the permissions only, so an ended delegation whose
+	// kind is no longer known is left out.
+	var s selection
+	add := func(it issued) {
+		switch {
+		case len(s.revoke) < maxStatusIDs:
+		case it.ended:
+			s.over++
+			return
+		default: // only with more than maxStatusIDs in force (enrolled)
+			s.overLive++
+			return
+		}
+		s.revoke = append(s.revoke, it.id)
+		if it.ended {
+			s.ended++
+		}
+	}
+	// In force: the permissions, then the consent delegations; then those
+	// that ended, the most recent first.
+	for _, it := range all {
+		if !it.ended && it.kind != authstore.KindConsent {
+			add(it)
+		}
+	}
+	for _, it := range all {
+		if !it.ended && it.kind == authstore.KindConsent && !grantsOnly {
+			add(it)
+		}
+	}
+	for _, it := range all {
+		switch {
+		case !it.ended:
+		case grantsOnly && it.kind == "":
+			s.unknown++
+		case grantsOnly && it.kind == authstore.KindConsent:
+		default:
+			add(it)
+		}
+	}
+	// The consent delegations revoked, or, with --grants-only, those kept
+	// in force.
+	for _, it := range all {
+		if it.kind == authstore.KindConsent && (grantsOnly && !it.ended || !grantsOnly && slices.Contains(s.revoke, it.id)) {
+			s.consentIDs = append(s.consentIDs, it.id)
+		}
+	}
+	// Those that ended need no record here: the gateway refuses them by
+	// their window.
+	for _, it := range all {
+		if !it.ended && slices.Contains(s.revoke, it.id) {
+			s.rows = append(s.rows, authstore.Revoked{ID: it.id, NotAfter: it.notAfter, RevokedAt: now})
+		}
+	}
+	return s
+}
+
 // AgentRevoke runs `warded agent revoke NAME [--grants-only] [--status-out
 // FILE]` (MD3): it disables the agent here at once, then signs one status
 // revoking every permission and consent delegation issued to it, those
@@ -174,57 +245,8 @@ func (e *Env) AgentRevoke(ctx context.Context, args []string) error {
 		return fmt.Errorf("no agent named %s", r.name)
 	}
 	now := e.now()
-	all := issuedTo(snap, a, now.Unix())
-	// R: every delegation issued to the agent, at most maxStatusIDs; with
-	// --grants-only, the permissions only, so an ended delegation whose
-	// kind is no longer known is left out.
-	var revoke, consentIDs []string
-	ended, unknown, over, overLive := 0, 0, 0, 0
-	add := func(it issued) {
-		switch {
-		case len(revoke) < maxStatusIDs:
-		case it.ended:
-			over++
-			return
-		default: // only with more than maxStatusIDs in force (enrolled)
-			overLive++
-			return
-		}
-		revoke = append(revoke, it.id)
-		if it.ended {
-			ended++
-		}
-	}
-	// In force: the permissions, then the consent delegations; then those
-	// that ended, the most recent first.
-	for _, it := range all {
-		if !it.ended && it.kind != authstore.KindConsent {
-			add(it)
-		}
-	}
-	for _, it := range all {
-		if !it.ended && it.kind == authstore.KindConsent && !r.grantsOnly {
-			add(it)
-		}
-	}
-	for _, it := range all {
-		switch {
-		case !it.ended:
-		case r.grantsOnly && it.kind == "":
-			unknown++
-		case r.grantsOnly && it.kind == authstore.KindConsent:
-		default:
-			add(it)
-		}
-	}
-	// The consent delegations revoked, or, with --grants-only, those kept
-	// in force.
-	for _, it := range all {
-		if it.kind == authstore.KindConsent && (r.grantsOnly && !it.ended || !r.grantsOnly && slices.Contains(revoke, it.id)) {
-			consentIDs = append(consentIDs, it.id)
-		}
-	}
-	agreements, err := e.consentsThrough(snap, consentIDs)
+	sel := selectRevocation(snap, a, now.Unix(), r.grantsOnly)
+	agreements, err := e.consentsThrough(snap, sel.consentIDs)
 	if err != nil {
 		return err
 	}
@@ -239,9 +261,18 @@ func (e *Env) AgentRevoke(ctx context.Context, args []string) error {
 		}
 	}
 
-	// What it does, before the code.
+	// What it does, before the code. A blocked owner signs nothing.
 	if a.Status == authstore.AgentRevoked {
-		e.printf("Agent %s is already disabled here; this signs its revocation again.\n", r.name)
+		if blocked(snap) != nil {
+			e.printf("Agent %s is already disabled here.\n", r.name)
+		} else {
+			e.printf("Agent %s is already disabled here; this signs its revocation again.\n", r.name)
+		}
+	}
+	unsigned := blocked(snap) != nil || isFork(e.databaseBehind(snap))
+	if unsigned {
+		e.printf("The key events of your owner identity fork, so no revocation can be signed: this disables %s on this "+
+			"computer only. The copies that others hold are not revoked.\n", r.name)
 	}
 	if r.grantsOnly {
 		e.printf("This revokes the permissions %s holds, now:\n", r.name)
@@ -258,7 +289,7 @@ func (e *Env) AgentRevoke(ctx context.Context, args []string) error {
 		if r.grantsOnly {
 			e.printf("  Not revoked (--grants-only): %s. Consents it made keep counting until the delegation "+
 				"ends or goes stale (at most %s):\n", plural(max(liveConsents, 1), "consent delegation", "consent delegations"),
-				FormatDuration(durSecs(maxConsentAge(snap, consentIDs))))
+				FormatDuration(durSecs(maxConsentAge(snap, sel.consentIDs))))
 			for _, x := range agreements {
 				e.printf("    %s with %s\n", x.h.title(), x.with)
 			}
@@ -269,30 +300,34 @@ func (e *Env) AgentRevoke(ctx context.Context, args []string) error {
 			}
 			e.printf("  %s, %s\n", plural(max(liveConsents, 1), "consent delegation", "consent delegations"), lead)
 			for _, x := range agreements {
+				if unsigned {
+					e.printf("    %s with %s: no signed revocation tells them.\n", x.h.title(), x.with)
+					continue
+				}
 				e.printf("    %s with %s: it will no longer count as accepted by you, for anyone who receives this "+
 					"revocation (including for the past).\n", x.h.title(), x.with)
 			}
 		}
 	}
-	if ended > 0 {
+	if sel.ended > 0 && !unsigned {
 		them := "them"
-		if ended == 1 {
+		if sel.ended == 1 {
 			them = "it"
 		}
 		e.printf("  and %s that already ended: the revocation also covers the past, so what was signed under %s "+
-			"no longer verifies\n", plural(ended, "delegation", "delegations"), them)
+			"no longer verifies\n", plural(sel.ended, "delegation", "delegations"), them)
 	}
-	if overLive > 0 {
+	if sel.overLive > 0 {
 		e.printf("  Not revoked: %s in force (a status lists at most %d ids). %s is disabled here; "+
-			"elsewhere they stay valid until they end.\n", plural(overLive, "delegation", "delegations"), maxStatusIDs, r.name)
+			"elsewhere they stay valid until they end.\n", plural(sel.overLive, "delegation", "delegations"), maxStatusIDs, r.name)
 	}
-	if over > 0 {
+	if sel.over > 0 {
 		e.printf("  Not revoked: %s that ended earlier (a status lists at most %d ids).\n",
-			plural(over, "delegation", "delegations"), maxStatusIDs)
+			plural(sel.over, "delegation", "delegations"), maxStatusIDs)
 	}
-	if unknown > 0 {
+	if sel.unknown > 0 {
 		e.printf("  Not revoked (--grants-only): %s that ended more than a day ago, which may be consent delegations.\n",
-			plural(unknown, "delegation", "delegations"))
+			plural(sel.unknown, "delegation", "delegations"))
 	}
 	e.printf("%s will be disabled here at once and its key deleted: its relay will not start again.\n", r.name)
 	if err := e.ConfirmCode("To revoke"); err != nil {
@@ -302,34 +337,41 @@ func (e *Env) AgentRevoke(ctx context.Context, args []string) error {
 	// 1. The local tombstone, at once: the agent disabled and the ids
 	// recorded as revoked (database first, then the keychain: RFC-0003
 	// §5.3). The gate refuses the agent from now on.
-	// Those that ended need no record here: the gateway refuses them by
-	// their window.
-	rows := make([]authstore.Revoked, 0, len(revoke))
-	for _, it := range all {
-		if !it.ended && slices.Contains(revoke, it.id) {
-			rows = append(rows, authstore.Revoked{ID: it.id, NotAfter: it.notAfter, RevokedAt: now.Unix()})
-		}
-	}
+	//
+	// What is revoked is chosen again in the transaction: this command holds
+	// no lock while it waits for the code, and the agent may have got
+	// another permission since the list above.
+	now = e.now()
+	listed := len(sel.revoke) + sel.over + sel.overLive
 	err = as.Update(ctx, "agent revoked: "+r.name, func(tx *authstore.Tx) error {
+		snap = tx.Before
+		if a, ok = snap.Agent(r.name); !ok {
+			return fmt.Errorf("no agent named %s any more; nothing was changed", r.name)
+		}
+		sel = selectRevocation(snap, a, now.Unix(), r.grantsOnly)
 		if a.Status != authstore.AgentRevoked {
 			a.Status, a.RevokedAt = authstore.AgentRevoked, now.Unix()
 		}
 		if err := tx.PutAgent(a); err != nil {
 			return err
 		}
-		for _, row := range rows {
+		for _, row := range sel.rows {
 			if err := tx.PutRevoked(row); err != nil {
 				return err
 			}
 		}
-		return tx.Audit(audit.KindAgentRevoked, fmt.Sprintf("agent=%s revoked=%d grants_only=%t", r.name, len(rows), r.grantsOnly))
+		return tx.Audit(audit.KindAgentRevoked, fmt.Sprintf("agent=%s revoked=%d grants_only=%t", r.name, len(sel.rows), r.grantsOnly))
 	})
 	if err != nil {
 		return explainTamper(err)
 	}
+	if n := len(sel.revoke) + sel.over + sel.overLive - listed; n > 0 {
+		e.printf("%s got %s while this command waited for the code: revoked too.\n", r.name,
+			plural(n, "more permission or consent delegation", "more permissions or consent delegations"))
+	}
 	// 2. The signature (local key only); the key is deleted whatever
 	// happens to it.
-	signErr := e.signRevocation(ctx, as, snap.OwnerMode(), r, a, revoke, rows)
+	signErr := e.signRevocation(ctx, as, snap.OwnerMode(), r, a, sel.revoke, sel.rows)
 	deleteErr := e.deleteAgentKey(r.name)
 	if signErr != nil {
 		return signErr
@@ -337,12 +379,12 @@ func (e *Env) AgentRevoke(ctx context.Context, args []string) error {
 	if deleteErr != nil {
 		return deleteErr
 	}
-	if snap.OwnerMode() != authstore.OwnerModeKey && len(revoke) > 0 {
+	if snap.OwnerMode() == authstore.OwnerModeDID && len(sel.revoke) > 0 {
 		e.printf("Your owner identity is external (%s): this computer cannot sign the revocation. %s is disabled here "+
 			"and its key is deleted, so this gateway refuses it now. To revoke it everywhere, sign a status revoking these ids "+
 			"with your own tool, and add it here with `warded status add FILE`:\n", snap.Owner(), r.name)
-		e.printf("  %s\n", strings.Join(revoke, "  "))
-	} else if snap.OwnerMode() != authstore.OwnerModeKey {
+		e.printf("  %s\n", strings.Join(sel.revoke, "  "))
+	} else if snap.OwnerMode() == authstore.OwnerModeDID {
 		e.printf("%s is disabled here and its key is deleted. It held no permission in force: there is nothing to "+
 			"revoke elsewhere.\n", r.name)
 	}
@@ -364,11 +406,56 @@ func maxConsentAge(snap *authstore.Snapshot, ids []string) int64 {
 
 // signRevocation signs R = {active: [], revoked: ids}, writes it to the
 // status file, and runs the end-of-command renewal (active ids only). It
-// does nothing for an external owner.
+// does nothing for an external owner. For a did:warded owner held here,
+// the preflight W1–W6 runs first; one whose key events fork signs nothing,
+// and the revocation counts here only.
 func (e *Env) signRevocation(ctx context.Context, as *authstore.Store, mode string, r revokeArgs, a authstore.Agent,
 	revoke []string, rows []authstore.Revoked) error {
-	if mode != authstore.OwnerModeKey {
+	if mode != authstore.OwnerModeKey && mode != authstore.OwnerModeWarded {
 		return nil
+	}
+	// Not before: the agent must be disabled here at once, whatever another
+	// command is doing. An owner ceremony under way then sees what was
+	// revoked when it prepares what it signs.
+	if e.DataDir != "" {
+		release, err := LockOwner(e.DataDir)
+		if err != nil {
+			return fmt.Errorf("%s is disabled here, but its revocation is not signed yet: %w. Once that command is "+
+				"finished, run `warded agent revoke %s` again, which signs it", r.name, err, r.name)
+		}
+		defer release()
+	}
+	if mode == authstore.OwnerModeWarded {
+		snap, err := as.Snapshot(ctx)
+		if err != nil {
+			return explainTamper(err)
+		}
+		held := snap
+		if snap, err = e.resolveCeremony(ctx, as, snap); err != nil { // W1
+			if isFork(err) {
+				e.recordUnsigned(held, rows)
+			}
+			return fmt.Errorf("%s is disabled here, but its revocation cannot be signed: %w", r.name, err)
+		}
+		_, _, err = e.signerFor(ctx, as, snap) // W2–W6
+		if now, serr := as.Snapshot(ctx); serr == nil && blocked(now) != nil {
+			// Held before, or stored just now: the agent is revoked here, and
+			// nothing is signed with the identity.
+			e.blockedRevocation(now, r, rows)
+			return nil
+		}
+		if err != nil {
+			if isFork(err) { // shown by the keychain or owner-kel.json only
+				e.recordUnsigned(held, rows)
+			}
+			return fmt.Errorf("%s is disabled here, but its revocation cannot be signed: %w", r.name, err)
+		}
+	}
+	if snap, err := as.Snapshot(ctx); err == nil {
+		if _, ok := pendingMigration(snap); ok {
+			e.println("Note: an interrupted `warded owner migrate --revoke-old` had revoked the permissions of your other " +
+				"agents here too. They stay revoked: grant them again with `warded agent grant NAME`.")
+		}
 	}
 	behind := func() error {
 		return fmt.Errorf("refusing to sign: this database's owner signing log is older than the one recorded in your "+
@@ -381,6 +468,9 @@ func (e *Env) signRevocation(ctx context.Context, as *authstore.Store, mode stri
 		return fmt.Errorf("%s is disabled here, but the owner identity cannot be loaded to sign its revocation (%w); "+
 			"see docs/authority.md#recovery", r.name, err)
 	}
+	if snap, err := as.Snapshot(ctx); err == nil {
+		rows = ownRows(snap, rows)
+	}
 	if err := o.RecordRevoked(rows, now.Unix()); err != nil {
 		return fmt.Errorf("%s is disabled here, but the keychain could not record the revoked permissions: %w", r.name, err)
 	}
@@ -388,8 +478,8 @@ func (e *Env) signRevocation(ctx context.Context, as *authstore.Store, mode stri
 	if err != nil {
 		return explainTamper(err)
 	}
-	if o.DID() != snap.Owner() {
-		return fmt.Errorf("the owner identity in your keychain (%s) is not this gateway's owner (%s)", o.DID(), snap.Owner())
+	if o.Issuer() != snap.Owner() {
+		return fmt.Errorf("the owner identity in your keychain (%s) is not this gateway's owner (%s)", o.Issuer(), snap.Owner())
 	}
 	if err := o.Sync(snap, now.Unix()); err != nil {
 		if errors.Is(err, ownerkey.ErrLogBehind) {
@@ -401,7 +491,7 @@ func (e *Env) signRevocation(ctx context.Context, as *authstore.Store, mode stri
 	var objs []ownerkey.Signed
 	var revocation ownerkey.Signed
 	if len(revoke) > 0 {
-		if revocation, err = o.SignStatus(authority.Status{Issuer: o.DID(), IssuedAt: ownerkey.Timestamp(now), Active: []string{},
+		if revocation, err = o.SignStatus(authority.Status{Issuer: o.Issuer(), IssuedAt: ownerkey.Timestamp(now), Active: []string{},
 			Revoked: revoke}); err != nil {
 			return err
 		}

@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +38,13 @@ const protocolModule = "github.com/wardedhq/warded/protocol"
 // goModRequires returns the direct and indirect module paths required by
 // the module's go.mod.
 func goModRequires(t *testing.T) (direct, indirect []string) {
+	direct, indirect, _ = goModRequirements(t)
+	return direct, indirect
+}
+
+// goModRequirements returns the direct and indirect module paths required
+// by the module's go.mod, and the version of each.
+func goModRequirements(t *testing.T) (direct, indirect []string, versions map[string]string) {
 	t.Helper()
 	f, err := os.Open(filepath.Join("..", "..", "go.mod"))
 	if err != nil {
@@ -66,6 +74,10 @@ func goModRequires(t *testing.T) (direct, indirect []string) {
 		if len(fields) < 2 {
 			continue
 		}
+		if versions == nil {
+			versions = map[string]string{}
+		}
+		versions[fields[0]] = fields[1]
 		if strings.Contains(spec, "// indirect") {
 			indirect = append(indirect, fields[0])
 		} else {
@@ -75,7 +87,7 @@ func goModRequires(t *testing.T) (direct, indirect []string) {
 	if err := sc.Err(); err != nil {
 		t.Fatal(err)
 	}
-	return direct, indirect
+	return direct, indirect, versions
 }
 
 // TestGoModRequireSet checks that the direct requirements are those of the
@@ -90,5 +102,33 @@ func TestGoModRequireSet(t *testing.T) {
 	}
 	if slices.Contains(indirect, protocolModule) {
 		t.Error("the protocol module is required as indirect")
+	}
+}
+
+// TestCIProtocolCommit checks that the commit of wardedhq/warded the CI
+// cross-check checks out (WARDED_COMMIT in .github/workflows/ci.yml) is
+// the one go.mod pins, when go.mod pins a pseudo-version: it ends with
+// the commit's first 12 hex digits. A release version vX.Y.Z names the
+// commit through the tag protocol/vX.Y.Z, which the CI job checks.
+func TestCIProtocolCommit(t *testing.T) {
+	ci, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^\s+WARDED_COMMIT: ([0-9a-f]+)\s*$`).FindAllSubmatch(ci, -1)
+	if len(m) != 1 || (len(m[0][1]) != 40 && len(m[0][1]) != 64) {
+		t.Fatalf("ci.yml must set WARDED_COMMIT once, to a full commit hash: %q", m)
+	}
+	commit := string(m[0][1])
+	_, _, versions := goModRequirements(t)
+	pin := versions[protocolModule]
+	pseudo := regexp.MustCompile(`[.-][0-9]{14}-([0-9a-f]{12})$`).FindStringSubmatch(pin)
+	switch {
+	case pseudo != nil:
+		if pseudo[1] != commit[:12] {
+			t.Errorf("go.mod pins %s, ci.yml checks out %s", pin, commit)
+		}
+	case !regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`).MatchString(pin):
+		t.Errorf("go.mod pins %q, neither a pseudo-version nor a release of the protocol module", pin)
 	}
 }

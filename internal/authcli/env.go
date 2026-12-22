@@ -66,6 +66,13 @@ type Env struct {
 	Aliases func(jid string) []string
 	// FindChats returns the identifiers of the chats named exactly name.
 	FindChats func(name string) []string
+
+	// Secrets shows and reads the recovery codes of a did:warded owner
+	// held here, in system dialogs (nil: none can be shown, ErrNoDialog).
+	Secrets Secrets
+	// Fault, in tests only, fails an owner ceremony at a named step, as a
+	// crash would there (nil in production).
+	Fault func(step string) error
 }
 
 func (e *Env) now() time.Time { return e.Now().UTC().Truncate(time.Second) }

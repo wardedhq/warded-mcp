@@ -177,7 +177,10 @@ func setKey(c *sqlite3.Conn, hexKey string) error {
 }
 
 // initConn runs on every new pooled connection. The key must be set
-// before anything reads the database.
+// before anything reads the database. checkpoint_fullfsync matters on macOS
+// only: without it a checkpoint could restart the WAL while the pages it
+// copied are still in the cache of the drive, and lose commits that were
+// already on the disk (authstore.Store.Update).
 func initConn(c *sqlite3.Conn, hexKey string) error {
 	if err := setKey(c, hexKey); err != nil {
 		return err
@@ -189,7 +192,8 @@ func initConn(c *sqlite3.Conn, hexKey string) error {
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
 PRAGMA temp_store=MEMORY;
-PRAGMA secure_delete=ON;`)
+PRAGMA secure_delete=ON;
+PRAGMA checkpoint_fullfsync=ON;`)
 }
 
 // mapOpenErr turns "file is not a database" into ErrWrongKey.

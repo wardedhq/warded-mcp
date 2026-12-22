@@ -96,3 +96,67 @@ func TestParseRecord(t *testing.T) {
 		}
 	}
 }
+
+// TestPreviewRecord: a preview record has the same format and version as
+// the others, with mode preview and outcome observed; any other
+// combination of mode and outcome is inconsistent.
+func TestPreviewRecord(t *testing.T) {
+	r := sample()
+	r.Mode, r.Phase, r.Outcome, r.GatewayCode = ModePreview, "first", OutcomeObserved, "E_REQ_RECIPIENT"
+	want := `{"agent":"did:key:zA","at":"2026-12-10T09:02:10Z","bundle_sha256":"` + strings.Repeat("cd", 32) + `",` +
+		`"error":null,"gateway":"did:key:zG","gateway_code":"E_REQ_RECIPIENT","mode":"preview","outcome":"observed",` +
+		`"owner":"did:key:zO","phase":"first","request_id":"sha256:` + strings.Repeat("ab", 32) + `",` +
+		`"tool":"send_message","type":"warded-mcp.decision","verdict":"VALID","version":1}`
+	if got := string(r.Encode()); got != want {
+		t.Fatalf("record bytes\n got %s\nwant %s", got, want)
+	}
+	if got, err := ParseRecord(r.Encode()); err != nil || got != r {
+		t.Fatalf("round trip: %+v %v", got, err)
+	}
+	if r.ID() == sample().ID() {
+		t.Fatal("the mode does not change the record id")
+	}
+	for _, tc := range []struct{ mode, outcome string }{
+		{ModeRequire, OutcomeObserved},
+		{ModePreview, OutcomeExecuted},
+		{ModePreview, OutcomeRefused},
+		{"off", OutcomeRefused},
+		{"off", OutcomeObserved},
+	} {
+		bad := r
+		bad.Mode, bad.Outcome = tc.mode, tc.outcome
+		got, err := ParseRecord(bad.Encode())
+		if !errors.Is(err, ErrInconsistent) || errors.Is(err, ErrRecord) || got != bad {
+			t.Errorf("mode %s, outcome %s: %+v %v", tc.mode, tc.outcome, got, err)
+		}
+	}
+	for _, mode := range []string{ModeRequire, ModePreview} {
+		for _, outcome := range []string{OutcomeRefused, OutcomePending, OutcomeDeclined, OutcomeNotSent, OutcomeExecuted, OutcomeObserved} {
+			ok := r
+			ok.Mode, ok.Outcome = mode, outcome
+			if err := ok.Consistent(); (err == nil) != ((mode == ModePreview) == (outcome == OutcomeObserved)) {
+				t.Errorf("mode %s, outcome %s: %v", mode, outcome, err)
+			}
+		}
+	}
+}
+
+// TestPreviewText: what require mode would have done, as the timeline of
+// a check shows it.
+func TestPreviewText(t *testing.T) {
+	r := sample()
+	r.Mode, r.Outcome = ModePreview, OutcomeObserved
+	for _, tc := range []struct{ verdict, err, code, want string }{
+		{"VALID", "", "", "preview: would allow"},
+		{"VALID", "", "E_REQ_RECIPIENT", "preview: would refuse (E_REQ_RECIPIENT)"},
+		{"INVALID", "E_SCOPE", "", "preview: would refuse (E_SCOPE)"},
+		{"INDETERMINATE", "E_REVOCATION_STALE", "", "preview: would refuse (E_REVOCATION_STALE)"},
+		{"", "", "E_REQ_MISSING", "preview: would refuse (E_REQ_MISSING)"},
+		{"", "", "", "preview: would refuse"},
+	} {
+		r.Verdict, r.Error, r.GatewayCode = tc.verdict, tc.err, tc.code
+		if got := r.PreviewText(); got != tc.want {
+			t.Errorf("%+v: %q, want %q", tc, got, tc.want)
+		}
+	}
+}

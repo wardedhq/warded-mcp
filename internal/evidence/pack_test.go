@@ -3,6 +3,7 @@
 package evidence
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -77,8 +78,9 @@ func TestPackLayout(t *testing.T) {
 // TestExitCode: 3 only for an executed record whose owner or server is not
 // the one compared with; otherwise 1 for anything not reproduced.
 func TestExitCode(t *testing.T) {
-	executed, refused := sample(), sample()
+	executed, refused, observed := sample(), sample(), sample()
 	refused.Outcome = OutcomeRefused
+	observed.Mode, observed.Phase, observed.Outcome = ModePreview, "first", OutcomeObserved
 	f := false
 	for _, tc := range []struct {
 		checks []Check
@@ -89,6 +91,10 @@ func TestExitCode(t *testing.T) {
 		{[]Check{{Record: refused, Problems: []string{"x"}}}, ExitNotReproduced},
 		{[]Check{{Record: executed, Args: &f}}, ExitNotReproduced},
 		{[]Check{{Record: refused, Problems: []string{"x"}}, {Record: executed, PinMismatch: true}}, ExitPinnedMismatch},
+		// A preview record: nothing was executed on its decision.
+		{[]Check{{Record: observed, PinMismatch: true}}, ExitOK},
+		{[]Check{{Record: observed, PinMismatch: true}, {Record: refused, Problems: []string{"x"}}}, ExitNotReproduced},
+		{[]Check{{Record: observed, Inconsistent: true, Problems: []string{"x"}}}, ExitNotReproduced},
 	} {
 		if got := (Report{Checks: tc.checks}).ExitCode(); got != tc.want {
 			t.Errorf("%+v: %d, want %d", tc.checks, got, tc.want)
@@ -129,9 +135,43 @@ func TestReadmeLimits(t *testing.T) {
 		"does not show that the gateway acted on its decisions",
 		"that a request was executed only once",
 		"A record's agent is the issuer the\nrequest names: only a VALID result shows that this key signed it.",
+		"Records with mode preview were not enforced: the call ran under off-mode\nrules whatever the verdict.",
 	} {
 		if !strings.Contains(Readme, want) {
 			t.Errorf("README.txt does not say %q", want)
 		}
+	}
+}
+
+// TestPackInconsistent: a record whose mode and outcome contradict each
+// other is exported as it is, and the check reports it INCONSISTENT
+// without going further (exit 1), whatever its outcome.
+func TestPackInconsistent(t *testing.T) {
+	good, bad := sample(), sample()
+	good.BundleSHA256, good.Verdict, good.GatewayCode, good.Outcome = "", "", "E_REQ_DECODE", OutcomeRefused
+	bad.Mode = ModePreview // with outcome executed
+	dir := filepath.Join(t.TempDir(), "pack")
+	if err := WritePack(dir, Pack{Pins: Pins{Owner: "did:key:zX", Gateway: "did:key:zG"},
+		Records: [][]byte{good.Encode(), bad.Encode()}}); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Verify(dir, VerifyOptions{})
+	if err != nil || len(rep.Checks) != 2 {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	c := rep.Checks[1]
+	if !c.Inconsistent || c.Reproduced() || c.Record != bad || c.RecordID != bad.ID() || c.Result != nil || c.PinMismatch ||
+		strings.Join(c.Problems, "; ") != "mode preview with outcome executed" {
+		t.Fatalf("%+v", c)
+	}
+	if rep.Checks[0].Inconsistent || !rep.Checks[0].Reproduced() {
+		t.Fatalf("%+v", rep.Checks[0])
+	}
+	if rep.ExitCode() != ExitNotReproduced {
+		t.Fatalf("exit %d", rep.ExitCode())
+	}
+	// Anything else that is not a record is still refused on export.
+	if err := WritePack(filepath.Join(t.TempDir(), "p2"), Pack{Records: [][]byte{[]byte(`{"type":"x"}`)}}); !errors.Is(err, ErrRecord) {
+		t.Fatalf("export of a non-record: %v", err)
 	}
 }

@@ -91,3 +91,16 @@ func TestShortForms(t *testing.T) {
 		t.Errorf("shortID = %q", got)
 	}
 }
+
+// The hint for a call refused because the key of its permission was declared
+// compromised names the command that signs the permission again.
+func TestRefusalHintCompromisedKey(t *testing.T) {
+	for agent, want := range map[string]string{
+		"bob": "check the agent, then run `warded agent grant bob --refresh`",
+		"":    "check the agent, then run `warded agent grant NAME --refresh`",
+	} {
+		if got := refusalHint("E_KEY_COMPROMISED", agent); got != want {
+			t.Errorf("refusalHint(E_KEY_COMPROMISED, %q) = %q, want %q", agent, got, want)
+		}
+	}
+}

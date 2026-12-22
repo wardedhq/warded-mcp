@@ -126,16 +126,45 @@ These are covered by tests, and can be shown on a live install:
   *under your agreement "Messaging coordination" with Bob*; sends are
   refused once the agreement is not in force (`cmd/warded`
   `TestAgentGrantAgreement`, `TestAgentRunBoundAgreement`).
-- **A did:warded owner.** `warded owner init --did did:warded:…`,
+- **A did:warded owner pinned here.** `warded owner init --did did:warded:…`,
   `warded owner kel import FILE`, permissions signed with your own tool and
   added with `warded agent enroll NAME FILE`, statuses with
   `warded status add FILE` (see [DID-only mode](authority.md#did-only-mode)).
+- **A rotatable owner held here.** `warded owner init --warded` shows three
+  recovery codes, one system dialog each, and has each typed back; nothing
+  of them reaches the terminal, the database or a file (`cmd/warded`
+  `TestWardedOwnerHardRotation`; `TestNoSecretLeavesTheDialogs` looks for
+  every code and owner key in the output, every decrypted row of the
+  database, the audit log and every file). Then
+  `warded agent grant assistant --read Bob --for 2h`, and
+  `warded owner rotate` with two of the codes: new codes, a new key, and
+  the grant keeps working, sealed by the rotation, with the agent's files
+  unchanged. `warded owner rotate --compromised` without a copy of the
+  signing log lists the grants that stop counting (the verifiers say
+  INDETERMINATE `E_KEY_COMPROMISED`) and the commands that sign them again;
+  with `--log FILE` they are confirmed and sealed
+  (`TestWardedRotateVariants`, `TestPermissionsOfACompromisedKey`,
+  `TestWardedCrosscheckFiles`, checked by both reference verifiers in
+  `scripts/demo-crosscheck.sh`).
+- **Recovery and migration.** Delete the keychain item `owner-key`, then
+  `warded owner recover`: two codes take control again
+  (`TestWardedRecover`). On a fresh install, `warded owner migrate` moves a
+  `did:key` owner to a new `did:warded` one and re-signs the grants: the
+  agents keep working, and grants of the old owner presented here are
+  refused `E_REQ_OWNER` (`TestWardedMigrate`). See
+  [A rotatable owner](authority.md#a-rotatable-owner).
 - **One messaging connection.** With two AI apps, the gateway started first
   holds the WhatsApp connection; the second serves stored messages, and its
   sends report that WhatsApp is not connected (`internal/mcpserver`
   `TestRequireTwoInstances`). In scene 2, `reader` runs that way.
-- **Preview mode** (checks and records without refusing) is planned for
-  M5.1. It is not in this version.
+- **Preview mode.** `warded policy authority send preview`: every send is
+  checked as `require` would check it and recorded, but nothing is
+  refused and the AI app sees exactly what it sees in `off`;
+  `warded status` then shows what `require` would have refused, and
+  `warded evidence verify` shows each record as `preview: would allow` or
+  `preview: would refuse (E_SCOPE)` (`internal/mcpserver`
+  `TestPreviewMatrix`, `cmd/warded` `TestEvidencePreview`). See
+  [Preview](authority.md#preview).
 
 ## Recording the live demo
 

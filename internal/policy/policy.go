@@ -53,6 +53,12 @@ type AuthorityMode string
 const (
 	// AuthorityOff (the default) does not check per-agent permissions.
 	AuthorityOff AuthorityMode = "off"
+	// AuthorityPreview checks every call as AuthorityRequire would and
+	// records the decision, but never acts on it: the call runs under the
+	// off-mode rules, and the AI app and the human see exactly what they
+	// see when the mode is off. Builds without preview refuse a policy
+	// that holds it.
+	AuthorityPreview AuthorityMode = "preview"
 	// AuthorityRequire refuses every call that does not carry a signed
 	// request VALID under a permission of an enrolled agent.
 	AuthorityRequire AuthorityMode = "require"
@@ -66,20 +72,32 @@ type AuthorityModes struct {
 	Read AuthorityMode `json:"read,omitempty"`
 }
 
-// SendMode returns the per-agent permission check of sends.
+// SendMode returns the per-agent permission check of sends: exactly the
+// mode the policy holds, or AuthorityOff when it holds none. Callers
+// compare it with one mode (== AuthorityRequire, == AuthorityPreview),
+// never with != AuthorityOff.
 func (p Policy) SendMode() AuthorityMode {
-	if p.Authority != nil && p.Authority.Send == AuthorityRequire {
-		return AuthorityRequire
+	if p.Authority != nil {
+		return orOff(p.Authority.Send)
 	}
 	return AuthorityOff
 }
 
-// ReadMode returns the per-agent permission check of reads.
+// ReadMode returns the per-agent permission check of reads, as SendMode
+// does for sends.
 func (p Policy) ReadMode() AuthorityMode {
-	if p.Authority != nil && p.Authority.Read == AuthorityRequire {
-		return AuthorityRequire
+	if p.Authority != nil {
+		return orOff(p.Authority.Read)
 	}
 	return AuthorityOff
+}
+
+// orOff returns m, or AuthorityOff for a mode written as absent.
+func orOff(m AuthorityMode) AuthorityMode {
+	if m == "" {
+		return AuthorityOff
+	}
+	return m
 }
 
 // WithAuthority returns a copy of p with the given per-agent permission

@@ -103,7 +103,7 @@ func (z zeroReader) Read(p []byte) (int, error) {
 func grant(t *testing.T, o *Owner, agentDID, action, chat string, from time.Time, d time.Duration) Signed {
 	t.Helper()
 	s, err := o.SignDelegation(authority.Delegation{
-		Issuer: o.DID(), Audience: agentDID, Nonce: bytes.Repeat([]byte{byte(from.Unix())}, 16), Actions: []string{action},
+		Issuer: o.Issuer(), Audience: agentDID, Nonce: bytes.Repeat([]byte{byte(from.Unix())}, 16), Actions: []string{action},
 		Servers: []string{testDID(0x47)}, Resources: []string{"wa:" + chat}, NotBefore: Timestamp(from),
 		NotAfter: Timestamp(from.Add(d)), Check: authority.CheckStatus, MaxAge: int64(d / time.Second),
 	}, "assistant")
@@ -123,7 +123,7 @@ func signAndCommit(t *testing.T, e *env, o *Owner, at time.Time) (Signed, error)
 	g := grant(t, o, testDID(0x41), "msg.send", "15550000001@s.whatsapp.net", at, time.Hour)
 	snap := e.snap(t)
 	active := append(o.ActiveIDs(snap, at.Unix()), g.ID)
-	st, err := o.SignStatus(authority.Status{Issuer: o.DID(), IssuedAt: Timestamp(at), Active: active, Revoked: []string{}})
+	st, err := o.SignStatus(authority.Status{Issuer: o.Issuer(), IssuedAt: Timestamp(at), Active: active, Revoked: []string{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestCreateOpen(t *testing.T) {
 		t.Fatalf("second Create = %v", err)
 	}
 	o2, err := Open(ss)
-	if err != nil || o2.DID() != o.DID() {
+	if err != nil || o2.Issuer() != o.Issuer() {
 		t.Fatalf("Open = %v", err)
 	}
 	if o.Item().Seed != nil {
@@ -448,7 +448,7 @@ func TestRevokedFirst(t *testing.T) {
 	// revocation no signed status carries yet (the command stopped before
 	// signing it), unless another status of the same commit revokes it.
 	st := again.RenewStatus(e.snap(t), t0.Add(time.Minute))
-	if len(st.Active) != 0 || !slices.Equal(st.Revoked, []string{g.ID}) || st.Issuer != again.DID() {
+	if len(st.Active) != 0 || !slices.Equal(st.Revoked, []string{g.ID}) || st.Issuer != again.Issuer() {
 		t.Fatalf("renewal %+v", st)
 	}
 	if st := again.RenewStatus(e.snap(t), t0.Add(time.Minute), g.ID); st.Revoked == nil || len(st.Revoked) != 0 {
@@ -612,7 +612,7 @@ func TestAdoption(t *testing.T) {
 	}
 	snap := second.snap(t)
 	if len(snap.Log) != 1 || snap.Log[0].Kind != authstore.LogAdopt || !bytes.Equal(snap.Log[0].Prev, oldHead) ||
-		snap.Log[0].ObjectID != kept.DID() {
+		snap.Log[0].ObjectID != kept.Issuer() {
 		t.Fatalf("log %+v", snap.Log)
 	}
 	if err := kept.Sync(snap, t0.Unix()); err != nil {
@@ -636,5 +636,53 @@ func TestSignRefusesOtherIssuer(t *testing.T) {
 	}
 	if _, err := o.SignStatus(authority.Status{Issuer: "did:key:zOther"}); err == nil {
 		t.Fatal("status")
+	}
+}
+
+// plantingSecret is a credential store in which another program creates the
+// item right after a Load that found none.
+type plantingSecret struct {
+	keystore.SecretStore
+	planted []byte
+}
+
+func (p plantingSecret) Load() ([]byte, error) {
+	b, err := p.SecretStore.Load()
+	if errors.Is(err, keystore.ErrNotFound) {
+		if err := p.Create(p.planted); err != nil {
+			return nil, err
+		}
+	}
+	return b, err
+}
+
+// An owner item that is gone when the key is saved is created again, never
+// updated: what appears there meanwhile belongs to another program.
+func TestSaveCreatesAnItemThatIsGone(t *testing.T) {
+	ss := keystore.NewMemorySecret()
+	o, err := Create(ss, &detReader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ss.Delete(); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.save(); err != nil {
+		t.Fatalf("save after the item is gone: %v", err)
+	}
+	if again, err := Open(ss); err != nil || again.Issuer() != o.Issuer() {
+		t.Fatalf("the item was not created again: %v", err)
+	}
+
+	if err := ss.Delete(); err != nil {
+		t.Fatal(err)
+	}
+	planted := []byte("planted")
+	o.ss = plantingSecret{ss, planted}
+	if err := o.save(); !errors.Is(err, ErrItemChanged) {
+		t.Errorf("save over the item of another program: %v", err)
+	}
+	if b, err := ss.Load(); err != nil || !bytes.Equal(b, planted) {
+		t.Errorf("the owner key was written into the item of another program (%v)", err)
 	}
 }

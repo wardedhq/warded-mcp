@@ -74,6 +74,8 @@ delivered. It does not show that the gateway acted on its decisions, nor
 that a request was executed only once. A record's agent is the issuer the
 request names: only a VALID result shows that this key signed it. A
 revocation published later can make a result INVALID.
+Records with mode preview were not enforced: the call ran under off-mode
+rules whatever the verdict.
 
 How to check it:
 - warded evidence verify DIR
@@ -129,8 +131,10 @@ func WritePack(dir string, p Pack) error {
 		return err
 	}
 	for i, r := range p.Records {
+		// An inconsistent record is written as it is: checking the pack
+		// reports it.
 		rec, err := ParseRecord(r)
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrInconsistent) {
 			return err
 		}
 		if err := write(filepath.Join(DirRecords, fmt.Sprintf("%04d-%s.json", i+1, FileID(rec.ID()))), r); err != nil {
@@ -187,6 +191,9 @@ type Check struct {
 	// Result is VerifyRequest's result on the bundle at the record's time,
 	// nil when there is no bundle to verify.
 	Result *verifier.RequestResult
+	// Inconsistent: the record's mode and outcome contradict each other
+	// (Record.Consistent); it is not checked further.
+	Inconsistent bool
 	// PinMismatch: the result's owner or server differs from the pins.
 	PinMismatch bool
 	// Uncompared: there was no owner pin to compare the result with.
@@ -216,7 +223,9 @@ const (
 )
 
 // ExitCode returns 3 when an executed record's owner or server differs
-// from the pins, else 1 when something was not reproduced, else 0.
+// from the pins, else 1 when something was not reproduced or a record is
+// inconsistent, else 0. A preview record (outcome observed) never gives 3:
+// nothing was executed on its decision.
 func (r Report) ExitCode() int {
 	code := ExitOK
 	for _, c := range r.Checks {
@@ -341,7 +350,11 @@ func checkRecord(dir, name string, c Check, rep Report, opts VerifyOptions) Chec
 		return problem("unreadable: %v", err)
 	}
 	rec, err := ParseRecord(b)
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrInconsistent):
+		c.Record, c.RecordID, c.Inconsistent = rec, rec.ID(), true
+		return problem("%s", strings.TrimPrefix(err.Error(), ErrInconsistent.Error()+": "))
+	case err != nil:
 		return problem("not a decision record of version 1")
 	}
 	c.Record, c.RecordID = rec, rec.ID()

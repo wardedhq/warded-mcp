@@ -352,6 +352,22 @@ func (e *Env) logBehind(snap *authstore.Snapshot, it ownerkey.Item) error {
 		errLogBehind, it.Sequence, KELPath(e.DataDir), KELFile)
 }
 
+// latestKEL returns the key events k of an older database merged with those of
+// owner-kel.json, when the owner item shows that they are the latest: they have
+// the last key event that it records, and do not fork. Otherwise nil.
+func (e *Env) latestKEL(k *ownerkey.KEL) *ownerkey.KEL {
+	it, err := ownerkey.OpenItem(e.ownerSecret())
+	if err != nil {
+		return nil
+	}
+	defer clear(it.Seed)
+	m, err := mergeKEL(k.X, envelopes(k), envelopes(readKELFile(e.DataDir, k.X)))
+	if err != nil || m.Check() != nil || it.IdentityDID() != k.X || it.Forked || !it.EventIn(m) {
+		return nil
+	}
+	return m
+}
+
 // databaseBehind returns why the database is known to be older than what
 // this computer keeps beside it, or nil: the owner item in the keychain
 // records a key event that the database lacks (a rotation that kept the key

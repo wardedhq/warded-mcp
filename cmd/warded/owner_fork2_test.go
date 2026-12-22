@@ -19,6 +19,7 @@ import (
 	"github.com/wardedhq/warded-mcp/internal/profile"
 	"github.com/wardedhq/warded/protocol/canonical"
 	"github.com/wardedhq/warded/protocol/keylog"
+	"github.com/wardedhq/warded/protocol/verifier"
 )
 
 // What outlives a fork or a restored backup, and the ways out of both.
@@ -148,6 +149,60 @@ func TestOlderDatabaseLatestFile(t *testing.T) {
 	}
 }
 
+// The database is older than the keychain by later statements only, and
+// owner-kel.json, missing or older, lacks the last key event, which the
+// database has: what the messages name leads out, without a recovery code.
+func TestOlderDatabaseHasTheLastEvent(t *testing.T) {
+	for _, file := range []string{"missing", "older"} {
+		t.Run(file, func(t *testing.T) {
+			h, hu := wardedOwner(t)
+			file0 := mustRead(t, h.kelPath())
+			h.setClock(t0.Add(time.Minute))
+			h.mustW(hu.use(0, 0, 1), cmdOwner, []string{"rotate"})
+			db, latest := mustRead(t, h.p.DB()), mustRead(t, h.kelPath())
+			h.setClock(t0.Add(2 * time.Minute))
+			h.must(cmdOwner, []string{"renew"})
+			h.restoreDB(db)
+			h.putKEL(file0)
+			if file == "missing" {
+				h.loseKELFile()
+			}
+			signed := h.signedCount()
+			if r := h.run(cmdOwner, []string{"renew"}); r.err == nil || !strings.Contains(r.err.Error(), "`warded reset` then") {
+				t.Fatalf("renew: %v", r.err)
+			}
+			if r := h.run(cmdReset, nil, "delete everything"); !errors.Is(r.err, errResetLastCopy) {
+				t.Fatalf("reset: %v", r.err)
+			}
+			out := filepath.Join(t.TempDir(), "kel.json")
+			if r := h.must(cmdOwner, []string{"kel", "export", "--out", out}); r.codes != 0 || len(r.dialogs) != 0 {
+				t.Fatalf("export: %d codes, %d dialogs", r.codes, len(r.dialogs))
+			}
+			if !bytes.Equal(mustRead(t, out), latest) || !bytes.Equal(mustRead(t, h.kelPath()), latest) || h.signedCount() != signed {
+				t.Fatal("the export is not the latest key events, or something was signed")
+			}
+			h.must(cmdReset, nil, "delete everything")
+			h.reinstall()
+			h.mustW(newHuman(), cmdOwner, []string{"init", "--warded"})
+			h.settled(2)
+		})
+	}
+}
+
+// A reset that cannot read the keychain says, before the confirmation, what it
+// could not check.
+func TestResetLockedKeychainWarns(t *testing.T) {
+	h, _ := wardedOwner(t)
+	const warning = "your keychain could not be read"
+	r := h.runC(newHuman(), h.lockedOwner(), cmdReset, nil, "no")
+	if r.err == nil || !strings.Contains(r.out, warning) {
+		t.Fatalf("reset: %v\n%s", r.err, r.out)
+	}
+	if r = h.run(cmdReset, nil, "no"); r.err == nil || strings.Contains(r.out, warning) {
+		t.Fatalf("reset with a readable keychain: %v\n%s", r.err, r.out)
+	}
+}
+
 // Two rotations that kept the first key as a past one: what it signed still
 // counts, so the gate must not present the statuses of a key that does not.
 func TestGateSoftFork(t *testing.T) {
@@ -161,6 +216,24 @@ func TestGateSoftFork(t *testing.T) {
 	}
 	if r := h.must(cmdAgent, []string{"show", "bob"}); strings.Contains(r.out, "DOES NOT COUNT") {
 		t.Fatalf("show:\n%s", r.out)
+	}
+}
+
+// The same for the statuses of an agreement bundle.
+func TestBundleSoftFork(t *testing.T) {
+	h, hu := wardedOwner(t)
+	path, _, _ := h.agreementFile("Deal")
+	h.must(cmdAgreement, []string{"add", path})
+	h.must(cmdAgent, []string{"consent", "bob", "--agreement", "Deal"})
+	h.setClock(t0.Add(time.Minute))
+	h.mustW(hu.use(0, 0, 1), cmdOwner, []string{"rotate", "--soft"})
+	h.must(cmdOwner, []string{"kel", "import", h.foreignRotations(hu, 2)})
+	h.wantBlocked(3)
+	out := filepath.Join(t.TempDir(), "deal.json")
+	h.must(cmdAgreement, []string{"bundle", "Deal", "--out", out})
+	res, err := verifier.Verify(mustRead(t, out), ownerkey.Timestamp(h.clock()))
+	if err != nil || res.Verdict != verifier.Valid {
+		t.Fatalf("bundle: %v %s %v", err, res.Verdict, res.Error)
 	}
 }
 
@@ -432,6 +505,26 @@ func TestBlockedRevocationOutlivesDatabase(t *testing.T) {
 	r := h.must(cmdAgent, []string{"revoke", "carol"})
 	if strings.Contains(r.out, "only this computer's database") {
 		t.Fatalf("revoke:\n%s", r.out)
+	}
+	h.restoreDB(db)
+	h.setClock(t0.Add(5 * time.Minute))
+	h.mustW(newHuman(), cmdOwner, []string{"migrate", "--from-warded"})
+	for _, d := range h.snapshot().Delegations {
+		if d.Issuer == h.snapshot().Owner() && d.Agent == "carol" {
+			t.Fatal("the move signed a revoked permission again")
+		}
+	}
+
+	// Only the keychain shows the fork: the same.
+	h, _, _ = forkedOwner(t, "--soft")
+	h.must(cmdAgent, []string{"add", "carol"})
+	h.must(cmdAgent, []string{"grant", "carol", "--read", work, "--for", "2h"}, "")
+	it := h.ownerItem()
+	it.Forked = true
+	h.putItem(it)
+	db = mustRead(t, h.p.DB())
+	if r := h.run(cmdAgent, []string{"revoke", "carol"}); !errors.Is(r.err, ownerkey.ErrOwnerKEL) {
+		t.Fatalf("revoke: %v", r.err)
 	}
 	h.restoreDB(db)
 	h.setClock(t0.Add(5 * time.Minute))

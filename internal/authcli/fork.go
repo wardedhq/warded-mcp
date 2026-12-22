@@ -368,27 +368,8 @@ func usableLog(k *ownerkey.KEL) bool {
 
 // blockedRevocation says what became of the agent of r, just disabled, when
 // the owner is blocked: nothing can be signed, so rows are revoked here only.
-//
-// The owner item records the owner's own rows, as it does before a signature:
-// with a database restored from before, the move must not sign them again.
 func (e *Env) blockedRevocation(snap *authstore.Snapshot, r revokeArgs, rows []authstore.Revoked) {
-	own := ownRows(snap, rows)
-	if len(own) > 0 {
-		o, err := ownerkey.Open(e.ownerSecret())
-		if err == nil && o.Issuer() != snap.Owner() {
-			err = ownerkey.ErrNoOwner
-		}
-		if err == nil {
-			err = o.RecordRevoked(own, e.now().Unix())
-		}
-		switch {
-		case errors.Is(err, ownerkey.ErrNoOwner):
-			e.println("The key of your owner identity is not in your keychain: only this computer's database holds the " +
-				"revocation, and an older one, restored, would not have it.")
-		case err != nil:
-			e.printf("Note: the keychain could not record the revocation (%v): only this computer's database holds it.\n", err)
-		}
-	}
+	e.recordUnsigned(snap, rows)
 	e.printf("%s is disabled here, so this gateway refuses it now, for good. Its revocation is not signed: the key events "+
 		"of your owner identity fork, and nothing is signed with it any more.\n", r.name)
 	if r.statusOut != "" {
@@ -404,6 +385,31 @@ func (e *Env) blockedRevocation(snap *authstore.Snapshot, r revokeArgs, rows []a
 		e.printf("  %s (ends %s)\n", row.ID, ownerkey.Timestamp(unixTime(row.NotAfter)))
 	}
 	e.println("`warded owner migrate --from-warded` does not sign them again.")
+}
+
+// recordUnsigned makes the owner item record the owner's own rows, just revoked
+// in the database, as it does before a signature, when the key events fork and
+// nothing is signed: with a database restored from before, the move must not
+// sign them again.
+func (e *Env) recordUnsigned(snap *authstore.Snapshot, rows []authstore.Revoked) {
+	own := ownRows(snap, rows)
+	if len(own) == 0 {
+		return
+	}
+	o, err := ownerkey.Open(e.ownerSecret())
+	if err == nil && o.Issuer() != snap.Owner() {
+		err = ownerkey.ErrNoOwner
+	}
+	if err == nil {
+		err = o.RecordRevoked(own, e.now().Unix())
+	}
+	switch {
+	case errors.Is(err, ownerkey.ErrNoOwner):
+		e.println("The key of your owner identity is not in your keychain: only this computer's database holds the " +
+			"revocation, and an older one, restored, would not have it.")
+	case err != nil:
+		e.printf("Note: the keychain could not record the revocation (%v): only this computer's database holds it.\n", err)
+	}
 }
 
 // ownRows returns the rows of the owner's own delegations: only those count

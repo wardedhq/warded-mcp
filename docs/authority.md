@@ -686,7 +686,8 @@ refused calls: they all ran.
   back first, with `warded owner recover --kel FILE`), and when
   the database holds key events that `owner-kel.json` lacks: they would be
   lost, and the identity with them. `warded owner kel export --out FILE`
-  writes them to both files. That holds too for a rotatable owner that you
+  writes them to both files, also from a database that is older than the
+  keychain, as long as the last key event is there. That holds too for a rotatable owner that you
   replaced by an external one (`owner init --did DID --replace`, which
   writes the file first) while its key is in the keychain: `owner init --warded --replace` makes it your owner
   again. If the keychain cannot be read, reset keeps the key events too. If

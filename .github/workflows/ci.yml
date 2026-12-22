@@ -25,7 +25,8 @@ jobs:
         with:
           go-version-file: go.mod
       - name: go test -race
-        run: go test -race ./...
+        # cmd/warded alone takes most of the default 10 minutes.
+        run: go test -race -timeout 30m ./...
 
   vet:
     name: Vet and format

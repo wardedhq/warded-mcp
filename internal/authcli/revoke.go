@@ -430,7 +430,11 @@ func (e *Env) signRevocation(ctx context.Context, as *authstore.Store, mode stri
 		if err != nil {
 			return explainTamper(err)
 		}
+		held := snap
 		if snap, err = e.resolveCeremony(ctx, as, snap); err != nil { // W1
+			if isFork(err) {
+				e.recordUnsigned(held, rows)
+			}
 			return fmt.Errorf("%s is disabled here, but its revocation cannot be signed: %w", r.name, err)
 		}
 		_, _, err = e.signerFor(ctx, as, snap) // W2–W6
@@ -441,6 +445,9 @@ func (e *Env) signRevocation(ctx context.Context, as *authstore.Store, mode stri
 			return nil
 		}
 		if err != nil {
+			if isFork(err) { // shown by the keychain or owner-kel.json only
+				e.recordUnsigned(held, rows)
+			}
 			return fmt.Errorf("%s is disabled here, but its revocation cannot be signed: %w", r.name, err)
 		}
 	}

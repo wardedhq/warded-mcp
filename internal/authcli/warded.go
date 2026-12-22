@@ -627,6 +627,14 @@ func (e *Env) OwnerKELExport(ctx context.Context, args []string) error {
 			}
 			err = e.databaseBehind(snap)
 		}
+		if errors.Is(err, errLogBehind) {
+			// Nothing is signed here: a database that only lacks later
+			// statements, or key events that owner-kel.json has, still
+			// gives the latest key events, which a reset needs in that file.
+			if latest := e.latestKEL(k); latest != nil {
+				k, err = latest, nil
+			}
+		}
 		if err != nil {
 			return fmt.Errorf("this database does not hold the latest key events of your identity; nothing was "+
 				"written: %w", err)
